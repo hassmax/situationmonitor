@@ -1,5 +1,5 @@
 # One trial of the "earlier" rule and severity 4 (trial/run.py). Runs only when this file is pushed to
-# this branch. It publishes nothing: no Pages, no data branch. Delete before merging.
+# this branch (second run, 2026-12-28, after the first read 40 of 209 items). It publishes nothing: no Pages, no data branch. Delete before merging.
 name: Trial of the old-event rule and severity 4
 on:
   push:

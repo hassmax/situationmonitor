@@ -20,9 +20,9 @@ import yaml  # noqa: E402
 from common import http_session, now, parse_time, short_hash  # noqa: E402
 from sources import rss  # noqa: E402
 
-MAX_CALLS = 6
+MAX_CALLS = 11  # smaller batches: in the first trial a 40-item answer came back broken
 TOP = 70      # most serious events of the past week
-FRESH = 120   # newest headlines
+FRESH = 100   # newest headlines
 
 
 def item(tag, source, url, text, time):
@@ -48,6 +48,14 @@ def control(e):
     return {**item("control", r["source"], r["url"], e["summary"], r["time"]), "origin": "summary"}
 
 
+# Made up for the trial: news of today that mentions old wars, people and totals. Must be kept.
+RECENT = ["Israeli strike kills four in Khan Younis overnight, hospital says",
+          "Russian drones hit Kharkiv apartment block overnight, nearly five years into the war",
+          "Israeli strike kills three in Gaza City today, raising toll since ceasefire took effect to 1,836",
+          "Gunmen kill 12 in Borgu village on Sunday, where 2,000 have died in three years",
+          "Protesters clash with police in Tel Aviv after army's admission over hostage Tamir Nimrodi; Israel strikes Hamas commander in Rafah"]
+
+
 def cases(events, t0, texts):
     notes = {c["id"]: c.get("note", "") for c in yaml.safe_load((ROOT / "pipeline/config/corrections.yaml").read_text())["corrections"]}
     by_id = {e["id"]: e for e in events if e.get("reports")}
@@ -58,7 +66,9 @@ def cases(events, t0, texts):
     # the US attack on Cuba is the case that prompted this: always in, however many others there are
     cuba = [e for e in week if e.get("country") == "CU" or "CU" in (e.get("parties") or [])]
     top = list({e["id"]: e for e in cuba[:12] + week}.values())[:TOP]
-    return old + [control(e) for e in cuba[:4]] + [from_event("top", e, texts) for e in top]
+    recent = [{**item("recent", "Made up for the trial", f"https://example.invalid/{n}", text, t0.strftime("%Y-%m-%dT%H:%M:%SZ")),
+               "origin": "headline"} for n, text in enumerate(RECENT)]
+    return old + recent + [control(e) for e in cuba[:4]] + [from_event("top", e, texts) for e in top]
 
 
 def main(events_path):
@@ -78,7 +88,8 @@ def main(events_path):
         return rec
 
     extract._clean_record = watch
-    settings = {**cfg.settings, "overflow_batches_per_run": 0}
+    extract.calls_allowed = lambda *a, **k: MAX_CALLS  # not the live site's pace over the day
+    settings = {**cfg.settings, "overflow_batches_per_run": 0, "batch_max_items": 20}
     queue = [i for b in extract.make_batches(queue, settings)[:MAX_CALLS] for i in b]
     state = {}
     _, left, calls, _ = extract.run(queue, state, settings, t0)
@@ -98,7 +109,7 @@ def main(events_path):
         whys = [why(o) for o, r in seen[i["id"]] if not r]
         return "kept" if any(r for _, r in seen[i["id"]]) else next(w for w in ("earlier", "invalid", "irrelevant") if w in whys)
 
-    of = {t: [i for i in read if i["tag"] == t] for t in ("old", "control", "top", "fresh")}
+    of = {t: [i for i in read if i["tag"] == t] for t in ("old", "recent", "control", "top", "fresh")}
     fates = {t: {f: sum(fate(i) == f for i in of[t]) for f in ("kept", "earlier", "irrelevant", "invalid")} for t in of}
     sev = {t: {n: sum(1 for i in of[t] for _, r in seen[i["id"]] if r and r["severity"] == n)
                for n in (1, 2, 3, 4)} for t in of}
@@ -108,13 +119,14 @@ def main(events_path):
         return f"- {name}: {len(of[t])}, from {origin}. Articles: {fates[t]}. Severity of the events kept: {sev[t]}."
     out = [f"# Trial results, {t0:%Y-%m-%d %H:%M} UTC", "",
            f"Model: {(state.get('llm_model') or {}).get('model')}. Calls: {calls}. Read {len(read)} of {len(queue)} items; {len(left)} unread.", "",
-           line("Articles about old events, by the audit", "old"), line("The US attack on Cuba as the map words it", "control"),
+           line("Articles about old events, by the audit", "old"), line("Made-up news of today that mentions old events (keep)", "recent"),
+           line("The US attack on Cuba as the map words it", "control"),
            line("The week's most serious events, all severity 3 before", "top"), line("Fresh headlines", "fresh"), ""]
     soft = [(i, r) for i in read for _, r in seen[i["id"]] if r and r["severity"] >= 3
             and r["type"] in ("deployment", "diplomacy", "legal", "arms_transfer", "production", "weapons_test")]
     out += [f"## Rated 3 or 4 though not an attack ({len(soft)}): check for plans and statements", ""]
     out += [f"- {r['severity']} {r['type']}: {cell(r['summary'])} ({i['tag']})" for i, r in soft] + [""]
-    for tag, title in (("old", "Should be dropped"), ("control", "The US attack on Cuba as the map words it: the first attack should be 4, follow-ups 2 at most"), ("top", "Were severity 3"), ("fresh", "Fresh headlines")):
+    for tag, title in (("old", "Should be dropped"), ("recent", "Made up for the trial: should be kept"), ("control", "The US attack on Cuba as the map words it: the first attack should be 4, follow-ups 2 at most"), ("top", "Were severity 3"), ("fresh", "Fresh headlines")):
         out += [f"## {title}", "", "| Report | Answer |", "|---|---|"]
         out += [f"| [{cell(i['text'].splitlines()[0])}]({i['url']}) ({cell(i['source'])}, {i['time'][:16]}, {i['origin']}) | {answer(i)} |" for i in of[tag]]
         out.append("")
