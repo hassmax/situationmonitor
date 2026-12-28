@@ -162,3 +162,72 @@ def test_possibly_old_needs_more_than_an_unreadable_date_when_others_cover_it_no
     assert not recency.held(e)                                     # 11 current headlines: current news
     assert recency.held({**e, "coverage": {"current": 1, "older": 2}})   # one, and the date unreadable
     assert recency.held({**e, "coverage": {"current": 0, "older": 2}, "dated": {}})
+
+
+def test_paginated_feed_is_not_a_fresh_article(monkeypatch):
+    import recency
+    url = "https://g1.globo.com/tudo-sobre/hamas/index/feed/pagina-102.ghtml"
+    e = event(google_link(url))
+    e["reports"][0].update(group="outlet:globo.com", title="Terrorista que chefiava o Hamas")
+    e.update(coverage={"current": 0, "older": 0}, status="corroborated", checked=4, gate="ok")
+    session = Session({url: '<meta name="pubdate" content="2024-07-31">'})
+    monkeypatch.setattr(datecheck, "first_listed", lambda *_: NOW)
+    assert datecheck.check([e], session, {}, NOW) == [e]
+    assert e["dated"]["published"] is None and recency.held(e)
+    e["dated"].update(how=None, published=None, tries=2)
+    assert recency.held(e)
+    e["reports"].append(dict(e["reports"][0], group="independent"))
+    assert not recency.held(e)
+
+
+def test_archive_url_boundaries():
+    assert datecheck.archive_page("https://example.org/tag/news/page/23/")
+    assert datecheck.archive_page("https://example.org/topics/news?page=2")
+    for path in ("story?page=2", "page/1/", "news/page-23-wins", "en/page-153357.html", "2026/12/28/story.html"):
+        assert not datecheck.archive_page("https://example.org/" + path)
+
+
+def test_listing_cannot_date_itself_or_stop_a_retry(monkeypatch):
+    e = event("https://example.org/news")
+    e["reports"][0]["title"] = "Mayor of Ukraine city abducted by Russian troops"
+    listed = NOW - timedelta(hours=6)
+    monkeypatch.setattr(datecheck, "first_listed", lambda *_: listed)
+    datecheck.check([e], Session({}), {}, NOW)
+    assert not e["dated"]["published"] and datecheck._eligible(e, NOW)
+    e["dated"].update(how="listed", published=e["time"])
+    assert datecheck._eligible(e, NOW)
+    e["dated"]["published"] = (listed - timedelta(days=2)).isoformat()
+    assert not datecheck._eligible(e, NOW)
+
+
+def test_video_date_beyond_first_400kb():
+    url = "https://example.org/video"
+    html = " " * 518539 + '{"datePublished": "2023-10-07T17:47:17+0100"}'
+    state = {}
+    assert datecheck.check([event(url)], Session({url: html}), state, NOW) == []
+    assert state["dropped_as_old"][0]["match_date"] == "2023-10-07"
+
+
+def test_named_month_is_an_upper_bound():
+    for month in ("Aug", "AUGUST"):
+        url = f"https://example.org/news4/2026/{month}/205984/article.aspx"
+        assert datecheck.url_date(url) == (datetime(2026, 8, 31, 23, 59, 59, tzinfo=timezone.utc), False)
+        assert datecheck.check([event(url)], Session({}), {}, NOW) == []
+    assert datecheck.url_date("/news/25-12-2025-18-athens")[0].day == 25
+    assert datecheck.url_date("/news/04-05-2025") == (None, False)
+    assert datecheck.url_date("/2026/news/123") == (None, False)
+
+
+def test_minor_google_news_relistings_even_when_redirect_fails():
+    import recency
+    for ident, older, how in [("bdf7d8a2388f", 4, "listed"), ("c5c7d51c4d91", 6, "listed"),
+                              ("3ac0a2b55874", 8, "listed"), ("9a8473385925", 8, None)]:
+        e = event("https://news.google.com/rss/articles/x", severity=1)
+        e["reports"][0].update(source="Publisher (via Google News)", group="publisher")
+        e.update(id=ident, coverage={"current": 0, "older": older},
+                 dated={"how": how, "tries": 2, "published": e["time"] if how else None})
+        assert recency.held(e)
+        assert not recency.held(dict(e, coverage={"current": 1, "older": older}))
+        assert not recency.held(dict(e, dated={**e["dated"], "how": "page", "published": e["time"]}))
+        assert not recency.held(dict(e, dated={**e["dated"], "url": "https://example.org/2026/Sep/item"}))
+        assert recency.held(dict(e, dated={**e["dated"], "url": "https://example.org/2026/Aug/item"}))

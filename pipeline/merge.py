@@ -5,7 +5,8 @@ Confidence rules (what the colors on the globe mean):
                 with a party to the conflict (or sources from opposing sides agree)
   unconfirmed   a single unaligned source so far
   claimed       only sources aligned with one side (e.g. a ministry and friendly bloggers)
-Nearby news coverage picked up by GDELT (3+ distinct outlets) counts as one unaligned source.
+Nearby news coverage picked up by GDELT (3+ distinct outlets) can count as one unaligned source
+for events with non-RSS evidence.
 
 Actual attacks are grouped by specific incident, never by attacker/destination or an
 18-hour campaign window. Recurring attacks and different targets remain separate until
@@ -957,7 +958,7 @@ def _finish_wave(e: dict) -> None:
     e["killed"] = sum(killed) if killed else None
     e["injured"] = sum(injured) if injured else None
     if (e.get("launched") or 0) >= 50 or len(targets) >= 8:
-        e["severity"] = 3
+        e["severity"] = max(3, e["severity"])
     counted = [r for r in e["reports"] if r.get("launched")]
     if counted:
         e["summary"] = max(counted, key=lambda r: r["launched"])["summary"]
@@ -1013,7 +1014,9 @@ def apply_status(events: list[dict], cells: list[dict]) -> None:
         # Manual reports require corroboration from their attached evidence, not nearby news.
         # Nearby headlines don't establish independence from an IDF statement. An event
         # resting only on Israeli-side evidence stays claimed until independent evidence joins.
-        if len(news) >= 3 and not e.get("incident_split") and not e.get("id", "").startswith("manual-") and not ("idf" in sided and not (neutral - WEAK_GROUPS) and sides == {"IL"}):
+        # Nearby news can be unrelated or the same RSS article indexed again.
+        rss_only = all(r.get("platform") == "rss" for r in e["reports"])
+        if len(news) >= 3 and not rss_only and not e.get("incident_split") and not e.get("id", "").startswith("manual-") and not ("idf" in sided and not (neutral - WEAK_GROUPS) and sides == {"IL"}):
             neutral.add("gdelt")
         groups = neutral | sided
         # Google News results from outlets not listed in sources.yaml share one group, as do posts

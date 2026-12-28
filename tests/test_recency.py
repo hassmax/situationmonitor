@@ -108,3 +108,20 @@ def test_an_article_whose_date_could_not_be_read_is_held_despite_one_current_mat
 def test_the_same_outlet_republishing_is_not_current_coverage():
     assert recency._outlet("Mid-Day (via Google News)") == "mid-day"
     assert recency._outlet_of("Yemen's Houthis launch missiles at Israel - Mid-Day") == "mid-day"
+
+
+def test_current_salvo_also_reported_under_another_event():
+    e = dict(ev("7bbf76762107", "197 air raids across Sanaa and 11 governorates"), severity=3,
+             coverage={"current": 0, "older": 4}, dated={"tries": 1, "published": None})
+    r = e["reports"][0]
+    r.update(source="Middle East Eye (via Google News)", group="outlet:middleeasteye.net",
+             title="Saudi-led coalition carried out 197 air raids", launched=197, time=e["time"],
+             incident={"country": "YE", "attacker": "SA", "type": "airstrike"})
+    other = dict(r, source="Daily Observer (via Google News)", group="google-news",
+                 title="Houthis claim 197 Saudi airstrikes hit Yemen in 24 hours")
+    local = {"id": "18812bbbb617", "reports": [other]}
+    assert recency.held(e)
+    assert not recency.doubtful_ids([e, local])
+    for change in ({"incident": dict(r["incident"], country="UA")}, {"time": "2020-01-01T00:00:00Z"},
+                   {"group": r["group"]}, {"title": "A different attack"}, {"launched": 198}):
+        assert recency.doubtful_ids([e, dict(local, reports=[{**other, **change}])]) == {e["id"]}

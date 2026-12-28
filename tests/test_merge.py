@@ -307,3 +307,16 @@ def test_manual_report_nearby_news_does_not_corroborate(monkeypatch):
     e["reports"].append({**e["reports"][0], "group": "independent", "url": "https://independent.com"})
     merge.apply_status([e], [])
     assert e["status"] == "corroborated" and e["sources_count"] == 2
+
+
+def test_nearby_domains_are_not_independent_reports_of_rss_incident(monkeypatch):
+    e = event("3d3eab840668", "Tehran", (35.69, 51.39), "2026-12-28T07:55:22Z",
+              "A long-time Hamas leader is reported killed in an explosion in Iran.",
+              type_="explosion", country="IR", theater="mideast")
+    monkeypatch.setattr(merge, "news_domains_near", lambda *_: set(range(25)))
+    merge.apply_status([e], [])
+    assert e["news_nearby"] == 25
+    assert e["status"] == "unconfirmed" and e["sources_count"] == 1
+    e["reports"].append(dict(e["reports"][0], group="second"))
+    merge.apply_status([e], [])
+    assert e["status"] == "corroborated" and e["sources_count"] == 2

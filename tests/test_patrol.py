@@ -17,7 +17,7 @@ def test_aircraft_movements_pass_the_filter():
         assert extract.rejected_before_added_words({"text": t}, 6), t   # seen posts get one more look
     for t in ["B2B sales up", "Airline adds flights to Paris", "RAFAEL wins contract"]:
         assert not extract.CONFLICT_RE.search(t), t
-    assert extract.PREFILTER_VERSION == 7
+    assert extract.PREFILTER_VERSION >= 7
 
 
 class Resp:

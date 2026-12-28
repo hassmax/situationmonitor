@@ -1,0 +1,34 @@
+# One trial of the "earlier" rule and severity 4 (trial/run.py). Runs only when this file is pushed to
+# this branch. It publishes nothing: no Pages, no data branch. Delete before merging.
+name: Trial of the old-event rule and severity 4
+on:
+  push:
+    branches: [trial/old-events-and-severity]
+    paths: [.github/workflows/trial.yml]
+permissions:
+  contents: write  # to commit trial/results.md to this branch
+jobs:
+  trial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -r pipeline/requirements.txt
+      - name: Read the saved events
+        run: |
+          git fetch -q --depth 1 origin data
+          git show FETCH_HEAD:events.json > "$RUNNER_TEMP/events.json"
+      - name: Trial
+        env:
+          LLM_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python trial/run.py "$RUNNER_TEMP/events.json"
+      - name: Save the results to this branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add trial/results.md
+          git commit -q -m "Trial results"
+          git push -q origin HEAD:trial/old-events-and-severity

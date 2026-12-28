@@ -50,7 +50,7 @@ KIND_W = {
 }
 HOSTILE_DIPLO_W = 0.6
 CALMING_W = -1.0
-SEV_W = {1: 1.0, 2: 2.5, 3: 6.0}
+SEV_W = {1: 1.0, 2: 2.5, 3: 6.0, 4: 10.0}
 CONF_W = {"corroborated": 1.0, "unconfirmed": 0.75, "claimed": 0.5}
 OLD_W = 0.3  # possibly an old story
 

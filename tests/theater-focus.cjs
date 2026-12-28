@@ -21,6 +21,7 @@ let mobile = false, closed = 0, filtersClosed = 0, camera = null;
 const context = { S, DAY: 86400000, HOUR: 3600000, reduceMotion: false,
   $: id => nodes[id], document: { querySelectorAll: () => buttons },
   closeFly: () => {}, hotEvent: () => {},
+  endTour: () => {},
   closeDetail: () => { closed++; S.selectedId = S.selectedHull = S.selectedFlow = null; },
   world: { pointOfView: (value, duration) => { camera = { value, duration }; } },
   isMobile: () => mobile, flyMs: () => 1200,

@@ -34,7 +34,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
-from urllib.parse import quote, quote_plus
+from urllib.parse import parse_qs, quote, quote_plus, urlsplit
 
 import feedparser
 
@@ -54,7 +54,7 @@ SAME_TITLE = 0.8                    # word overlap for a listing to count as the
 # and USS Robert Smalls transited the South China Sea" was an old photo on the Pacific Fleet site):
 # their items are checked whatever their severity.
 OFFICIAL = re.compile(r"\.mil\b|dvidshub|defense\.gov|\.gov\.uk|nato\.int|mod\.gov|mil\.ru|idf\.il", re.I)
-MAX_BYTES = 400_000
+MAX_BYTES = 800_000  # video JSON-LD can start beyond 500 KB
 BROWSER = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
            "Chrome/126.0 Safari/537.36")
 
@@ -68,6 +68,24 @@ _PATTERNS = [
     re.compile(r"\"datePublished\"\s*:\s*\"([^\"]+)\""),
     re.compile(r"itemprop=[\"']datePublished[\"'][^>]*?(?:content|datetime)=[\"']([^\"']+)", re.I),
 ]
+
+
+def archive_page(url: str | None) -> bool:
+    """Numbered indexes beyond page one can relist old items with today's feed date."""
+    if not url:
+        return False
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    page = re.search(r"/(?:page/|pagina/|(?:feed|index|archive)/(?:page|pagina)-)(\d{1,6})(?:\.g?html?)?/?$", parts.path, re.I)
+    if page:
+        return int(page[1]) > 1
+    # Restrict query pagination to collection paths: articles can also have a page two.
+    if not re.search(r"/(?:tag|category|topics?|archive|feed|index)(?:/|$)", parts.path, re.I):
+        return False
+    return any(re.fullmatch(r"[0-9]{1,6}", n) and int(n) > 1
+               for n in parse_qs(parts.query).get("page", []))
 
 
 def check(events: list[dict], session, state: dict, now, new_ids: set[str] | None = None) -> list[dict]:
@@ -88,6 +106,9 @@ def check(events: list[dict], session, state: dict, now, new_ids: set[str] | Non
         url = _publisher_url(session, report.get("url") or "")
         if not url:
             return e, None, None, True
+        # Dates on an index can belong to a different article. Still try the exact title.
+        if archive_page(url):
+            return e, url, None, True
         page = _published(session, url)
         addr, exact = url_date(url)
         if page and addr:
@@ -111,10 +132,11 @@ def check(events: list[dict], session, state: dict, now, new_ids: set[str] | Non
         if not found and report.get("title") and searches < TITLE_SEARCHES:
             searches += 1
             first = first_listed(session, report["title"])
-            if first:
+            if _earlier_listing(e, first):
                 found = (first, "listed", True)
                 listed_n += 1
-        e["dated"] = {"url": url, "published": iso(found[0]) if found else None, "how": found[1] if found else None,
+        e["dated"] = {"url": url or (e.get("dated") or {}).get("url"),
+                      "published": iso(found[0]) if found else None, "how": found[1] if found else None,
                       "tries": int((e.get("dated") or {}).get("tries", 0)) + 1}
         if not found:
             continue
@@ -148,6 +170,19 @@ def _first_news(e: dict) -> dict:
     return min(reps, key=lambda r: r.get("time") or "")
 
 
+def has_date(e: dict) -> bool:
+    """Old snapshots can contain the feed's own timestamp as a successful date check."""
+    d = e.get("dated") or {}
+    if d.get("how") != "listed":
+        return bool(d.get("published"))
+    return _earlier_listing(e, parse_time(d.get("published")))
+
+
+def _earlier_listing(e, first):
+    listed = parse_time(_first_news(e).get("time")) or parse_time(e.get("time"))
+    return bool(first and listed and listed - first > SLACK)
+
+
 def _eligible(e: dict, now) -> bool:
     """A recent event built only from news reports (every kind and severity: an old story is old
     however minor), not dated yet (tried fewer than TRIES times). Official sites' items too."""
@@ -155,7 +190,7 @@ def _eligible(e: dict, now) -> bool:
     t = parse_time(e.get("time"))
     d = e.get("dated") or {}
     news = bool(reps) and all(r.get("platform") == "rss" for r in reps)
-    return (not d.get("published") and int(d.get("tries", 0)) < TRIES and not e.get("alert")
+    return (not has_date(e) and int(d.get("tries", 0)) < TRIES and not e.get("alert")
             and (news or any(_official(r) for r in reps)) and bool(t) and now - t <= RECENT)
 
 
@@ -166,12 +201,18 @@ _URL_DATES = [
     re.compile(r"/(20\d\d)/(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])/"),
     re.compile(r"[/_-](20\d\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?!\d)"),
 ]
-_URL_MONTH = re.compile(r"/(20\d\d)/(0[1-9]|1[0-2])/")
+_MONTHS = {key: i for i, name in enumerate(
+    "january february march april may june july august september october november december".split(), 1)
+    for key in (name, name[:3])}
+_MONTHS["sept"] = 9
+_URL_MONTH = re.compile(r"/(20\d\d)/(0[1-9]|1[0-2]|[a-z]{3,9})/", re.I)
 
 
 def url_date(url: str) -> tuple[datetime | None, bool]:
     """(the date in an article's address, whether it is a full date), or (None, False)."""
     path = re.sub(r"^https?://[^/]+", "", url or "")
+    # Only unambiguous day-first slugs, e.g. 25-12-2026 on a ministry site.
+    path = re.sub(r"/(1[3-9]|2\d|3[01])-(0[1-9]|1[0-2])-(20\d\d)(?!\d)", r"/\3-\2-\1", path)
     for rx in _URL_DATES:
         m = rx.search(path)
         if m:
@@ -183,7 +224,10 @@ def url_date(url: str) -> tuple[datetime | None, bool]:
                 return t, True
     m = _URL_MONTH.search(path)
     if m:
-        y, mo = int(m.group(1)), int(m.group(2))
+        y, month = int(m.group(1)), m.group(2).lower()
+        mo = int(month) if month.isdigit() else _MONTHS.get(month)
+        if not mo:
+            return None, False
         nxt = datetime(y + (mo == 12), mo % 12 + 1, 1, tzinfo=UTC)
         t = nxt - timedelta(seconds=1)
         if t <= datetime.now(UTC) + timedelta(days=31):

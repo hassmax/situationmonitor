@@ -251,7 +251,7 @@ def repair_facility_sources(events, members, anchor, state, ask, settings, now, 
     if confirmed is None:
         plan = ask(SOURCE_PLAN_PROMPT + """
     Required fields for each prototype: key (unique string), type, summary, place, country (ISO alpha-2),
-    theater, attacker (ISO alpha-2 or null), severity (1 minor, 2 substantial, 3 major), happened
+    theater, attacker (ISO alpha-2 or null), severity (1 minor, 2 substantial, 3 major, 4 exceptional), happened
     (UTC timestamp supported by occurrence evidence or null), killed, injured (supported numbers or null),
     lat, lon. Type: missile_drone, airstrike, explosion, air_defense, artillery, ground, territory,
     naval, hybrid, incursion, deployment, diplomacy, legal, arms_transfer, production, weapons_test.
@@ -562,7 +562,7 @@ the attack are follow-ups to it; an actual new airspace restriction is a policy 
 For each group extract facts for THAT incident: a concise attributed summary, its actual
 location (not the reporter's dateline), country, and acting country's attacker code only
 when stated; unknown casualties and attacker are null. Severity is 1 minor, 2 significant,
-3 major. Type must be one of: airstrike (military aircraft), missile_drone, explosion,
+3 major, 4 exceptional (only when a report given is already rated 4). Type must be one of: airstrike (military aircraft), missile_drone, explosion,
 air_defense, artillery, ground, territory, naval, hybrid, incursion, deployment, diplomacy,
 legal, arms_transfer, production, weapons_test (a test launch where nothing is attacked). Use diplomacy or legal for an actual policy decision,
 not for a reaction that only comments on the attack. Keep suspicions and claims attributed.

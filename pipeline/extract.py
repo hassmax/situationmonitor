@@ -60,7 +60,7 @@ Event types:
 Output: {{"events": [one object per specific incident in each input item, in any order; repeat i for multiple incidents]}}
 Irrelevant item: {{"i": <n>, "relevant": false}}
 Relevant item:
-{{"i": <n>, "relevant": true, "type": "<event type id>", "happened": "<when the event itself happened: YYYY-MM-DD or YYYY-MM-DDTHH:MM in UTC>" or null, "summary": "<max 25 words>", "place": "<most specific place named, English spelling>" or null, "admin1": "<province, oblast, or state>" or null, "country": "<ISO 3166-1 alpha-2>" or null, "lat": <number> or null, "lon": <number> or null, "attacker": "<ISO alpha-2 of the country whose forces carried it out>" or null, "parties": ["<ISO alpha-2 of each country, or UN, EU, NATO, AU, ICC, ICJ, or another body's short name, whose officials take part>"], "origins": [{{"place": "<launch or firing area named in the item>", "lat": <number>, "lon": <number>}}], "launched": <int> or null, "intercepted": <int> or null, "alert": true or false, "transfer": <transfer object, arms_transfer only>, "legal_basis": "<max 12 words>" or null, "theater": "<theater id>", "severity": <1, 2, or 3>, "claim": "report" or "official_claim", "claim_source": "idf" or null, "killed": <int> or null, "injured": <int> or null}}
+{{"i": <n>, "relevant": true, "type": "<event type id>", "happened": "<when the event itself happened: YYYY-MM-DD or YYYY-MM-DDTHH:MM in UTC>" or null, "earlier": true or false, "summary": "<max 25 words>", "place": "<most specific place named, English spelling>" or null, "admin1": "<province, oblast, or state>" or null, "country": "<ISO 3166-1 alpha-2>" or null, "lat": <number> or null, "lon": <number> or null, "attacker": "<ISO alpha-2 of the country whose forces carried it out>" or null, "parties": ["<ISO alpha-2 of each country, or UN, EU, NATO, AU, ICC, ICJ, or another body's short name, whose officials take part>"], "origins": [{{"place": "<launch or firing area named in the item>", "lat": <number>, "lon": <number>}}], "launched": <int> or null, "intercepted": <int> or null, "alert": true or false, "transfer": <transfer object, arms_transfer only>, "legal_basis": "<max 12 words>" or null, "theater": "<theater id>", "severity": <1, 2, 3, or 4>, "claim": "report" or "official_claim", "claim_source": "idf" or null, "killed": <int> or null, "injured": <int> or null}}
 
 Optional key for any item (relevant or not): if the item says where a US Navy aircraft carrier (hull CVN-##) is, or that one departed, arrived, or is heading somewhere, as of the item (not where it was on an earlier deployment the item recalls), add
 "carrier": {{"hull": "CVN-78", "status": "departed" | "underway" | "operating" | "arrived" | "in port", "place": "<where it is now>", "lat": <number>, "lon": <number>, "heading_to": {{"place": "<stated destination>", "lat": <number>, "lon": <number>}} or null}}
@@ -71,6 +71,7 @@ Transfer object: {{"kind": "delivery" | "pledge" | "interdiction", "supplier": "
 Rules:
 - Separate incidents: different targets (an airport and an oil field), renewed attacks on the same site, and separate interception episodes are distinct events even with the same attacker, country, and day. Emit one object for each distinct current incident in an item, repeating its i. Do not turn background references to earlier attacks into new events. Never pool casualties or confidence across incidents.
 - Freshness: a newly published report of a concrete incident within the past 14 days is relevant, including follow-up coverage, investigation findings, updated casualties, attribution, denials, and officials' reactions about that incident. These are reports under the original incident, not new occurrences: keep the incident's type and location, name it clearly in the summary, and use its original date for "happened" when the item gives it. Never invent that date. A distinct new action (sanctions imposed, a deployment, mine-clearing operation, formal meeting or retaliatory strike) is its own event with its own date. Pure background, commentary with no specific incident, and an old article merely republished with a fresh feed date are not relevant. Always fill "happened" when the item states or clearly implies when it happened ("on Tuesday", "overnight", "yesterday"), working from the posted date. When the incident is older than 14 days, keep its date; it will be treated as old.
+- earlier: judged separately for each object you emit, never for the whole item. True when that object's subject took place more than 14 days before the item was posted, even if you can't give the date: a finding, admission, study, leak, interview, court ruling or charge about one past incident or a finished campaign (for example an army telling a family how a hostage died years ago, or a newspaper revealing help given to rebels in a past offensive). Also true when the item reports nothing but a total counted over a period longer than 14 days. False for an incident of the past 14 days, even when the item also gives a running total or recalls older attacks. False for a new action, whatever it responds to: a strike, deployment, new sanctions, an agreement, a vote or talks. A new arrest that stops or reveals a plot is false; charges or a trial over an attack more than 14 days old are true. False when you are unsure.
 - Photos and photo captions (a military website's photo gallery, "U.S. Navy photo by …", DVIDS): the event is what the photo shows, when it was taken. Use the date the caption gives for "happened"; if it gives none, the item is not relevant (a photo posted today may be months old).
 - Write the summary yourself in plain, neutral English. Translate non-English items. Do not copy sentences from the item.
 - When the source is a party to the conflict, attribute the claim in the summary (for example "Russian MoD claims...", "IDF says...").
@@ -80,7 +81,12 @@ Rules:
 - lat/lon: your best estimate for the named place; null if you cannot place it at least at city or district level. Incidents at sea always get coordinates: work them out from the stated reference ("23 nautical miles northeast of Khasab", "off Fujairah"), or use the center of the named strait or sea. Put the sea area's name (for example "Strait of Hormuz") in place.
 - Incidents involving merchant ships: UKMTO (UK Maritime Trade Operations) and JMIC notices are the primary authority. When the item cites one, take the position, time, and description from it, and name it in the summary ("UKMTO reports a vessel was hit by an unknown projectile 40 nautical miles east of Aden").
 - Ship attacks: when a report says "unknown projectile", keep it unknown; name an attacker only when a source does (for example "US Central Command says an Iranian drone struck the tanker").
-- severity 3 = major (10 or more killed, strike on a capital or critical infrastructure, large territorial change, direct combat between major powers, attack with dozens of missiles or drones, a ceasefire or peace deal signed or collapsing, an alliance invoked); 2 = notable (including high-level talks or emergency alliance meetings, a major power leaving, suspending, or joining a treaty, alliance, or international body, or cutting diplomatic relations); 1 = minor or local (including routine sanctions and expulsions of a few diplomats).
+- severity: rate the event itself, not how much attention it gets or what might follow.
+  4 = exceptional, the few events a year that change a conflict or start one: one state openly attacks another it was not already fighting, an invasion begins, a nuclear weapon is used, a government falls to force, a capital is captured, or a peace agreement ends a war between states (a ceasefire is 3). In a war already under way, only those turning points are 4; another strike or battle in it never is, however deadly. Reports of consequences of such an event (cancelled flights, reactions, a briefing about it) are 2 at most when they are events of their own. If unsure between 3 and 4, use 3.
+  3 = major: 10 or more killed, a strike that hits a capital or critical infrastructure, large territorial change, direct combat between major powers, an attack with dozens of missiles or drones, a ceasefire or any other peace deal signed or collapsing, an alliance's mutual-defense clause invoked.
+  2 = notable, including high-level talks or emergency alliance meetings, and a major power leaving, suspending, or joining a treaty, alliance, or international body, or cutting diplomatic relations.
+  1 = minor or local, including routine sanctions and expulsions of a few diplomats.
+  Plans, preparations, threats, warnings, statements and announcements of something not yet done are 2 at most, whatever they are about; so are deployments of a few aircraft or ships.
 - attacker: the country whose forces carried out a strike, launch, raid, or incursion, when the item states or clearly implies it ("Russian drones" = RU, "Ukrainian drones hit a refinery" = UA, Houthi missiles = YE, Hezbollah rockets = LB, Iranian missiles = IR). For interceptions, the side whose weapons were intercepted. Otherwise null.
 - parties: for diplomacy and legal items only, the countries (ISO alpha-2) or bodies (UN, EU, NATO, AU, ICC, ICJ, or another body's own short name, such as WHO, OSCE, GRECO) whose officials take part: who meets whom, who signs, who files or rules (Netanyahu visiting the UAE = ["IL", "AE"]; Iran proposing a deal to the US = ["IR", "US"]). Otherwise [].
 - origins: launch or firing areas the item actually names (for example "launched from Kursk and Primorsko-Akhtarsk"), at most 6, with your coordinate estimate for each. Use [] when none are named. Never guess a launch site. For a launch, the place is where the missiles went (the target, or the sea they fell into), and the launch site goes in origins ("North Korea fired a ballistic missile from Wonsan into the East Sea": place East Sea, origins Wonsan).
@@ -149,9 +155,12 @@ _CAPTURE = (r"captur(?:e|es|ed|ing)|recaptur\w*|retak(?:e|es|en|ing)|retook|over
 _FRENCH = (r"attaques?|frappes?|combats?|affrontements?|tu[ée]s|tu[ée]es|morts|bless[ée]s|rebelles|"
            r"jihadistes?|djihadistes?|terroristes?|embuscades?|offensive|assauts?|empar[ée]e?s?|"
            r"reprennent|reprend|repris|reprise|FARDC|wazalendo|enl[èe]vements?|bombardements?")
+_FRENCH_REGIONAL = (r"FDLR|guerre aéroterrestre|processus de paix|pourparlers de paix|"
+                    r"cessez[- ]le[- ]feu|groupes? armés?|tirs? d[’']obus")
 CONFLICT_RE = re.compile(
     rf"\b(?:{_EN})\b"
     rf"|\b(?:{_CAPTURE}|{_FRENCH})\b"
+    rf"|\b(?:{_FRENCH_REGIONAL})\b"
     rf"|\b(?:{_AIR})\b"
     r"|удар|обстр|ракет|дрон|бпла|шахед|атак|вибух|взрыв|штурм|наступ|звільн|освобо|ппо|пво|загибл|погиб|"
     r"поранен|ранен|збит|сбит|знищ|уничтож|окупант|оккупан"
@@ -220,6 +229,7 @@ _ADDED_WORDS = {
     5: re.compile(r"هجوم|هجمات|ضربة|ضربات|باليستي|اعتراض|إسقاط|مسيرات"),  # 2026-10-02: Arabic attack words
     6: re.compile(rf"\b(?:{_CAPTURE}|{_FRENCH})\b", re.IGNORECASE),  # 2026-10-04: captures, and French
     7: re.compile(rf"\b(?:{_AIR})\b", re.IGNORECASE),  # 2026-10-04: military aircraft and air bases
+    8: re.compile(rf"\b(?:{_FRENCH_REGIONAL})\b", re.IGNORECASE),  # French conflict and peace reporting
 }
 PREFILTER_VERSION = max(_ADDED_WORDS)
 
@@ -270,9 +280,9 @@ def skip_rejected(items: list[dict], state: dict, now: datetime) -> list[dict]:
 # Prioritize reporting of a new state conducting combat operations in another
 # country. This changes queue order only; the extractor still verifies the claim,
 # event type, date, and confidence using its normal rules.
-_CROSS_BORDER_ACTOR = re.compile(r"\\b(?:Pakistan(?:i)?|Saudi|Turkish|Turkey|Egyptian|Emirati|UAE|Iranian|American|US|British|French)\\b", re.I)
-_CROSS_BORDER_ACTION = re.compile(r"\\b(?:air\\s*strikes?|bomb(?:ed|ing|s)?|fighter\\s*jets?|warplanes?|struck|strikes?|interven(?:e|ed|tion)|joins?\\s+(?:the\\s+)?war)\\b", re.I)
-_CROSS_BORDER_TARGET = re.compile(r"\\b(?:Houthis?|Yemen|Sudan|Syria|Lebanon|Somalia|Iraq)\\b", re.I)
+_CROSS_BORDER_ACTOR = re.compile(r"\b(?:Pakistan(?:i)?|Saudi|Turkish|Turkey|Egyptian|Emirati|UAE|Iranian|American|(?-i:US)|British|French)\b", re.I)
+_CROSS_BORDER_ACTION = re.compile(r"\b(?:air\s*strikes?|bomb(?:ed|ing|s)?|fighter\s*jets?|warplanes?|struck|strikes?|interven(?:e|ed|tion)|joins?\s+(?:the\s+)?war)\b", re.I)
+_CROSS_BORDER_TARGET = re.compile(r"\b(?:Houthis?|Yemen|Sudan|Syria|Lebanon|Somalia|Iraq)\b", re.I)
 
 
 def strategic_priority(item: dict) -> int:
@@ -695,6 +705,10 @@ def _happened(value, item: dict) -> str | None:
 def _clean_record(obj: dict, item: dict) -> dict | None:
     if not obj.get("relevant"):
         return None
+    # New articles about old events are left out altogether (the owner, 2026-12-28). A headline
+    # rarely gives the date, and without one the event took the article's own time and looked new.
+    if str(obj.get("earlier")).lower() == "true":
+        return None
     summary = str(obj.get("summary") or "").strip()
     if not summary:
         return None
@@ -715,7 +729,7 @@ def _clean_record(obj: dict, item: dict) -> dict | None:
             origins.append({"place": (str(o.get("place")).strip()[:80] if o.get("place") else None),
                             "lat": round(olat, 3), "lon": round(olon, 3)})
     try:
-        severity = min(3, max(1, int(obj.get("severity") or 1)))
+        severity = min(4, max(1, int(obj.get("severity") or 1)))
     except (TypeError, ValueError):
         severity = 1
     return {

@@ -500,7 +500,7 @@ outlets:
   - {domain: sudantribune.com, name: Sudan Tribune, tier: 2, group: sudantribune}
   - {domain: addisstandard.com, name: Addis Standard, tier: 2, group: addisstandard}
   - {domain: theeastafrican.co.ke, name: The EastAfrican, tier: 2}
-  - {domain: premiumtimesng.com, name: Premium Times, tier: 2}
+  - {domain: premiumtimesng.com, name: Premium Times, tier: 2, group: premiumtimes}
   - {domain: hiiraan.com, name: Hiiraan Online, tier: 2}
   - {domain: eastleighvoice.co.ke, name: The Eastleigh Voice, tier: 2}
   - {domain: fanabc.com, name: Fana (Ethiopian state-affiliated), tier: 2, side: ET, names: ["Fana News -", Fana News]}
@@ -521,6 +521,12 @@ outlets:
   - {domain: mizzima.com, name: Mizzima, tier: 2, group: mizzima}
   - {domain: somaliguardian.com, name: Somali Guardian, tier: 2, group: somaliguardian}
   - {domain: radiookapi.net, name: Radio Okapi, tier: 2, group: radiookapi}
+  - {domain: radiotamazuj.org, name: Radio Tamazuj, tier: 2, group: radiotamazuj}
+  - {domain: garoweonline.com, name: Garowe Online, tier: 2, group: garowe}
+  - {domain: kivumorningpost.com, name: Kivu Morning Post, tier: 2, group: kivumorning}
+  - {domain: studiotamani.org, name: Studio Tamani, tier: 2, group: studiotamani}
+  - {domain: haitiantimes.com, name: The Haitian Times, tier: 2, group: haitiantimes}
+  - {domain: err.ee, name: ERR News, tier: 2, group: err, names: [ERR]}
   - {domain: actualite.cd, name: Actualite.cd, tier: 2, group: actualitecd}
   - {domain: rfi.fr, name: RFI, tier: 1, group: rfi}
   - {domain: africanews.com, name: Africanews, tier: 2, group: euronews, names: [Africanews - Africanews]}
@@ -672,7 +678,7 @@ rss:
     group: somaliguardian
   - id: radiookapi
     name: Radio Okapi
-    url: https://www.radiookapi.net/rss.xml
+    url: https://www.radiookapi.net/feed
     kind: news
     group: radiookapi
   - id: actualitecd
@@ -691,6 +697,48 @@ rss:
     url: https://www.rfi.fr/fr/afrique/rss
     kind: news
     group: rfi
+  # Added 2026-12-27 for the thinner regions (South Sudan, Somalia, eastern DRC, Mali, Nigeria, Myanmar,
+  # Haiti, Estonia). Each answered from a home connection that day; not yet tried from GitHub's servers.
+  - id: radiotamazuj
+    name: Radio Tamazuj
+    url: https://www.radiotamazuj.org/en/feed
+    kind: news
+    group: radiotamazuj
+  - id: garowe
+    name: Garowe Online
+    url: https://www.garoweonline.com/en/rss
+    kind: news
+    group: garowe
+  - id: kivumorning
+    name: Kivu Morning Post
+    url: https://kivumorningpost.com/feed/
+    kind: news
+    group: kivumorning
+  - id: studiotamani
+    name: Studio Tamani
+    url: https://www.studiotamani.org/feed
+    kind: news
+    group: studiotamani
+  - id: premiumtimes
+    name: Premium Times
+    url: https://www.premiumtimesng.com/feed
+    kind: news
+    group: premiumtimes
+  - id: irrawaddy
+    name: The Irrawaddy
+    url: https://www.irrawaddy.com/feed
+    kind: news
+    group: irrawaddy
+  - id: haitiantimes
+    name: The Haitian Times
+    url: https://haitiantimes.com/feed/
+    kind: news
+    group: haitiantimes
+  - id: errnews
+    name: ERR News
+    url: https://news.err.ee/rss
+    kind: news
+    group: err
   # Google News searches stand in for regional outlets that block GitHub's servers.
   # Each result links to the original outlet's article.
   - id: gnews-horn
