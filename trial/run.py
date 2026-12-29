@@ -89,10 +89,13 @@ def main(events_path):
 
     extract._clean_record = watch
     extract.calls_allowed = lambda *a, **k: MAX_CALLS  # not the live site's pace over the day
-    settings = {**cfg.settings, "overflow_batches_per_run": 0, "batch_max_items": 20}
+    settings = {**cfg.settings, "overflow_batches_per_run": MAX_CALLS, "batch_max_items": 20}
     queue = [i for b in extract.make_batches(queue, settings)[:MAX_CALLS] for i in b]
     state = {}
+    # what Gemini can't take goes to Cerebras, as on the live site (the second trial read nothing:
+    # Gemini was overloaded)
     _, left, calls, _ = extract.run(queue, state, settings, t0)
+    import providers
     read = [i for i in queue if i["id"] in seen]
 
     def cell(s):
@@ -118,7 +121,7 @@ def main(events_path):
         origin = {o: sum(i["origin"] == o for i in of[t]) for o in ("feed", "headline", "summary")}
         return f"- {name}: {len(of[t])}, from {origin}. Articles: {fates[t]}. Severity of the events kept: {sev[t]}."
     out = [f"# Trial results, {t0:%Y-%m-%d %H:%M} UTC", "",
-           f"Model: {(state.get('llm_model') or {}).get('model')}. Calls: {calls}. Read {len(read)} of {len(queue)} items; {len(left)} unread.", "",
+           f"Model: {(state.get('llm_model') or {}).get('model')}. Gemini calls: {calls}. Others: {providers.summary(state, t0) or 'none'}. Read {len(read)} of {len(queue)} items; {len(left)} unread.", "",
            line("Articles about old events, by the audit", "old"), line("Made-up news of today that mentions old events (keep)", "recent"),
            line("The US attack on Cuba as the map words it", "control"),
            line("The week's most serious events, all severity 3 before", "top"), line("Fresh headlines", "fresh"), ""]

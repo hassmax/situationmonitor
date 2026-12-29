@@ -1,5 +1,5 @@
 # One trial of the "earlier" rule and severity 4 (trial/run.py). Runs only when this file is pushed to
-# this branch (second run, 2026-12-28, after the first read 40 of 209 items). It publishes nothing: no Pages, no data branch. Delete before merging.
+# this branch (third run: the first read 40 of 209 items, the second none). It publishes nothing: no Pages, no data branch. Delete before merging.
 name: Trial of the old-event rule and severity 4
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
 jobs:
   trial:
     runs-on: ubuntu-24.04
-    timeout-minutes: 14
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -24,6 +24,7 @@ jobs:
       - name: Trial
         env:
           LLM_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          CEREBRAS_API_KEY: ${{ secrets.CEREBRAS_API_KEY }}
         run: python trial/run.py "$RUNNER_TEMP/events.json"
       - name: Save the results to this branch
         run: |
