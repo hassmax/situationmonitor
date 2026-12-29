@@ -31,6 +31,66 @@
 #    note: This article is about a different meeting.
 
 corrections:
+  - id: bdf7d8a2388f
+    hide: true
+    note: Old video. The Daily Mail footage of Israeli navy fire off Gaza was published on 7 October 2023.
+  - id: c5c7d51c4d91
+    hide: true
+    note: The headline matches the March 2022 wire report about the abduction of the mayor of Melitopol.
+  - id: 3ac0a2b55874
+    hide: true
+    note: Old news. Bota Sot reported the North Korea sanctions on 12 January 2022.
+  - id: 9a8473385925
+    hide: true
+    note: Old news. Hiiraan reported the Middle Shabelle operation on 15 August 2026.
+  - id: 3d3eab840668
+    hide: true
+    note: Old news. The 28 December 2026 Google News listing points to a G1 topic archive covering the killing of Ismail Haniyeh in Tehran on 31 July 2024.
+  - id: 757b9ee718c7
+    hide: true
+    note: A new article about an older event (the death of hostage Tamir Nimrodi in October 2023); left out at the owner's request, 28 December 2026.
+  - id: 19638db3c2dc
+    hide: true
+    note: A new article about an older event (the death of hostage Tamir Nimrodi in October 2023); left out at the owner's request, 28 December 2026.
+  - id: 8dbf5fd4c2f5
+    hide: true
+    note: A new article about an older event (the death of hostage Tamir Nimrodi in October 2023); left out at the owner's request, 28 December 2026.
+  - id: 982fc8dec57b
+    hide: true
+    note: A new article about an older event (Ukrainian help to Syrian rebels in the 2024 offensive); left out at the owner's request, 28 December 2026.
+  - id: f91b6f1ac216
+    hide: true
+    note: A new article about an older event (a home raid that the family and police say was not recent); left out at the owner's request, 28 December 2026.
+  - id: 6b9310e13ce3
+    hide: true
+    note: A new article about an older event (the explosives factory blast in Serbia on 12 December 2026); left out at the owner's request, 28 December 2026.
+  - id: e20f64927089
+    hide: true
+    note: A new article about an older event (operations during the earlier 40-day war); left out at the owner's request, 28 December 2026.
+  - id: 3fc05acec24a
+    hide: true
+    note: A new article about an older event (a study of the opening weeks of the Iran war); left out at the owner's request, 28 December 2026.
+  - id: b7b62100e4b6
+    hide: true
+    note: A new article about an older event (the Minab school strike of 28 February 2026); left out at the owner's request, 28 December 2026.
+  - id: 9cca0be94ad2
+    hide: true
+    note: A new article about an older event (the destruction of the Kakhovka dam in June 2023); left out at the owner's request, 28 December 2026.
+  - id: 8b9eb2b44ec6
+    hide: true
+    note: A new article about an older event (arrests made in Gdansk on 19 November 2026); left out at the owner's request, 28 December 2026.
+  - id: d62e117547df
+    hide: true
+    note: A new article about an older event (an arson attack in Kochi on 12 October 2026); left out at the owner's request, 28 December 2026.
+  - id: 548edce922a1
+    hide: true
+    note: A new article about an older event (a death toll counted over three years); left out at the owner's request, 28 December 2026.
+  - id: 1af921170a24
+    hide: true
+    note: A new article about an older event (a death toll counted since the ceasefire of October 2025); left out at the owner's request, 28 December 2026.
+  - id: 635c926fc9bd
+    hide: true
+    note: A new article about an older event (a pattern of fires since 2022); left out at the owner's request, 28 December 2026.
   - id: 2739fabc9795
     hide: true
     note: Old news. A Khmer Times article listed on 25 October 2026 ("13 dead, 300 injured in Riyadh airport attack") repeats the Houthi strike on Riyadh airport reported on 17 October; no new attack on the airport was reported that day.

@@ -93,7 +93,7 @@ def _edit(e: dict, changes: dict, event_types, theaters=()) -> list[str]:
                 v = int(v)
             except (TypeError, ValueError):
                 continue
-            if v not in (1, 2, 3):
+            if v not in (1, 2, 3, 4):
                 continue
         elif k == "type":
             if v not in event_types:

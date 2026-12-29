@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="observatory.css?v=__BUILD__">
   <link rel="stylesheet" href="command.css?v=__BUILD__">
   <link rel="stylesheet" href="plate.css?v=__BUILD__">
+  <link rel="stylesheet" href="orbit.css?v=__BUILD__">
   <script>
     // Start downloading the events and the country shapes now, alongside the globe library, and
     // show the newest events in the feed as soon as they arrive, before the globe has loaded.
@@ -71,6 +72,19 @@
       </div>
       <button class="filters-toggle" id="filtersToggle" type="button" aria-expanded="false" aria-controls="filters">Filters</button>
     </header>
+    <nav class="top-nav" aria-label="Panels">
+      <button type="button" id="navBrief">Briefing</button>
+      <button type="button" id="searchBtn">Search</button>
+      <button type="button" id="layersBtn" aria-expanded="false" aria-controls="filters">Layers</button>
+      <button type="button" id="listBtn" aria-expanded="false" aria-controls="feed">Events <b id="listN"></b></button>
+    </nav>
+    <section class="evbox" id="box" aria-label="Event" hidden>
+      <button type="button" class="box-x" id="boxClose" aria-label="Skip to the whole globe" title="Skip to the whole globe">×</button>
+      <div class="box-in" id="boxText" aria-live="polite"></div>
+      <div class="box-go"><button type="button" id="boxPrev" aria-label="Previous event">‹</button><button type="button" id="boxNext" aria-label="Next event">›</button><span id="boxAt"></span><button type="button" id="boxTour"></button><button type="button" class="box-full" id="boxFull">Full report</button></div>
+      <i class="box-time" aria-hidden="true"></i>
+    </section>
+    <svg class="box-line" id="boxLine" aria-hidden="true"><path/></svg>
     <div class="clocks panel" id="clocks" role="group" aria-label="World clocks"></div>
     <div class="tension" id="tension" role="group" aria-label="Tension in each region, against its own last 30 days" hidden></div>
 
@@ -80,6 +94,7 @@
     </div>
 
     <aside class="filters panel" id="filters" aria-label="Filters">
+      <button class="drawer-x" type="button" data-drawer-close="layers" aria-label="Close layers">×</button>
       <section class="theater-section" aria-labelledby="theaterHeading">
         <h2 class="with-note" id="theaterHeading">Theaters <span class="note">7-day tempo</span></h2>
         <div class="region-actions" role="group" aria-label="Region visibility">
@@ -114,6 +129,7 @@
         </details>
       </section>
       <section class="sources">
+        <button class="linkish" id="helpBtn" type="button">How to read this map</button>
         <button class="linkish" id="sourcesToggle" type="button" aria-expanded="false" aria-controls="sourcesList">Sources</button>
         <ul class="source-list" id="sourcesList" hidden></ul>
         <p class="fineprint">Built automatically from public posts and news feeds. Summaries are machine-written, so open the sources before relying on any report.</p>
@@ -126,15 +142,17 @@
       <button class="sheet-handle" id="sheetHandle" type="button" aria-expanded="true" aria-controls="feedList">
         <span class="sr" id="sheetLabel">Collapse the event list</span>
       </button>
+      <button class="drawer-x" type="button" data-drawer-close="list" aria-label="Close events">×</button>
       <div class="feed-head" id="feedHead">
         <div class="feed-top" id="feedTop">
-          <div><span class="eyebrow">On the record</span><h2 id="feedTitle">Latest</h2></div>
-          <span class="feed-tools"><button class="sort-toggle" id="sortToggle" type="button" aria-pressed="false" title="List the most serious and best-confirmed events first">Important first</button><span class="feed-count" id="feedCount"></span></span>
+          <div><span class="eyebrow">On the record</span><h2 id="feedTitle">Most serious</h2></div>
+          <span class="feed-tools"><button class="sort-toggle" id="sortToggle" type="button" title="Change the order of the list">Latest first</button><span class="feed-count" id="feedCount"></span></span>
         </div>
         <label class="search">
           <span class="sr">Search events</span>
-          <input type="search" id="search" aria-label="Search events" placeholder="Search the world…" autocomplete="off">
+          <input type="search" id="search" aria-label="Search events" placeholder="Search events, or go to a country or city" autocomplete="off">
         </label>
+        <div class="quick" id="quick" role="group" aria-label="Quick filters"></div>
       </div>
       <ol class="feed-list" id="feedList" aria-labelledby="feedTitle">
         <li class="skel" aria-hidden="true"><span></span><span></span><span></span></li>
@@ -155,17 +173,54 @@
       <div class="pulse" id="pulse" title="Events an hour, last 7 days. Click to set the time window."></div>
       <div class="dock-time"><span class="eyebrow">Time window</span><div class="seg" role="group" aria-label="Time window" id="windowSeg"></div></div>
       <button type="button" id="rotationBtn" class="dock-button rotation-toggle" aria-label="Pause automatic rotation" aria-pressed="true" title="Automatic rotation starts after 30 seconds"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true"><path d="M16 7A6.5 6.5 0 1 0 16 13M16 3v4h-4"/><path d="M8 7v6M11 7v6"/></svg></button>
+      <button type="button" id="replayBtn" class="dock-button" aria-pressed="false" title="Play back the last 7 days (R)"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M6 4l10 6-10 6z"/></svg><span>Replay</span></button>
       <div class="zoom-controls"><button type="button" id="zoomOutBtn" aria-label="Zoom out">−</button><button type="button" id="zoomInBtn" aria-label="Zoom in">+</button></div>
     </nav>
+    <div class="replay-bar" id="replayBar" role="region" aria-label="Replay of the last 7 days" hidden>
+      <div class="replay-top"><strong id="replayWhen"></strong><button type="button" id="replayPlay">Play</button><button type="button" id="replayExit">Back to live</button></div>
+      <input type="range" id="replayRange" step="1" aria-label="Moment shown">
+      <p>Events at the time they happened, as known today. Carriers, shaded territory and tension needles are hidden because only today's are on file.</p>
+    </div>
     <div class="map-hint" aria-hidden="true">Drag to explore <span>·</span> Click a country for its brief <span>·</span> <kbd>/</kbd> Search</div>
   </div>
 
 
+  <section class="briefing" id="film" aria-label="The briefing" hidden>
+    <div class="film-text" id="filmText" aria-live="polite"></div>
+    <div class="film-foot">
+      <div class="film-bar" id="filmBar"></div>
+      <div class="film-ctl"><button type="button" id="filmPause">Pause</button><button type="button" id="filmVoice" aria-pressed="false">Voice off</button><button type="button" id="filmEnd">Close</button></div>
+    </div>
+  </section>
+  <dialog class="help" id="help" aria-labelledby="helpTitle">
+    <button class="help-x" type="button" data-close aria-label="Close">×</button>
+    <h2 id="helpTitle">How to read this map</h2>
+    <dl>
+      <dt>Icon and colour</dt><dd>What happened. The list under “On the map” names each one.</dd>
+      <dt>Solid outline</dt><dd>Corroborated: at least two independent sources, not all from one side.</dd>
+      <dt>Thin outline</dt><dd>Single source. Treat it as unverified.</dd>
+      <dt>Dashed outline</dt><dd>One side's claim.</dd>
+      <dt>The opening</dt><dd>The globe goes to the five most serious events in turn, with a box on each, then shows the whole world with Events and Layers open beside it. Close the box to skip to the end. After that, click an icon, or a row under Events, for the full report.</dd>
+      <dt>Number on a marker</dt><dd>How many events are grouped there. Zoom in to separate them.</dd>
+      <dt>Tension needles</dt><dd>Each region against its own last 30 days, not against other regions.</dd>
+    </dl>
+    <h3>Keys</h3>
+    <dl class="help-keys">
+      <dt><kbd>/</kbd></dt><dd>Search, or go to a place</dd>
+      <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>Next or previous event</dd>
+      <dt><kbd>B</kbd></dt><dd>Play the briefing</dd>
+      <dt><kbd>E</kbd></dt><dd>Open or close the events</dd>
+      <dt><kbd>R</kbd></dt><dd>Replay the last 7 days</dd>
+      <dt><kbd>H</kbd></dt><dd>Hide or show the panels</dd>
+      <dt><kbd>Esc</kbd></dt><dd>Step back</dd>
+    </dl>
+  </dialog>
   <div class="focus-toast" id="focusToast" role="status" hidden></div>
   <div class="tension-card" id="tensionCard" role="region" aria-label="What moved the needle" hidden></div>
 
   <script src="vendor/globe.gl.min.js?v=2.46.2" fetchpriority="low"></script>
   <script src="vendor/topojson-client.min.js?v=3.1.0"></script>
+  <script src="story.js?v=__BUILD__"></script>
   <script src="app.js?v=__BUILD__"></script>
 </body>
 </html>

@@ -2,6 +2,8 @@
 import json
 from datetime import datetime, timezone
 
+import pytest
+
 import extract
 import providers
 
@@ -232,3 +234,103 @@ def test_the_incident_checks_have_daily_gemini_shares():
                            "by": {"incident_grouping": 30, "incident_repair": 12}}}
     assert extract.share_left(state, SETTINGS, NOW, "incident_grouping") <= 0
     assert extract.share_left(state, SETTINGS, NOW, "incident_repair") <= 0
+
+
+def test_billing_pause_survives_restart_and_midnight_and_retries_once(monkeypatch, tmp_path):
+    from datetime import timedelta
+    from common import load_json, save_json
+
+    replies = iter([R(402), R(402), R(200, {"ok": True}, 120), R(200, {"ok": True}, 130)])
+    sent = routed(monkeypatch, lambda body: next(replies))
+    start = NOW.replace(hour=23, minute=55)
+    p = providers.configured({})["cerebras"]
+    state = {}
+    path = tmp_path / "state.json"
+
+    for hour in (0, 1):
+        at = start + timedelta(hours=hour)
+        assert providers.ask_routed("p", "t", state, SETTINGS, at, "recency") is None
+        assert state["providers"]["cerebras"]["count"] == 0
+        assert state["providers"]["cerebras"]["tokens"] == 0
+        save_json(path, state)
+        state = load_json(path, {})
+        before = at + timedelta(hours=1, microseconds=-1)
+        # Reset daily counters as a new run could do, independently of the billing clock.
+        providers._rec(state, p["name"], before)
+        assert providers.room(state, SETTINGS, before, "extract") == 0
+        assert providers.ask_json(p, "p", "t", state, before) == (None, None)
+        assert sent == [CEREBRAS] * (hour + 1)
+
+    at = start + timedelta(hours=2)
+    for _ in range(2):
+        assert providers.ask_routed("p", "t", state, SETTINGS, at, "recency") == {"ok": True}
+    assert sent == [CEREBRAS] * 4
+    assert "cerebras" not in state.get("provider_billing_retry", {})
+    assert state["providers"]["cerebras"]["by"]["recency"] == {"calls": 2, "tokens": 250}
+
+
+def test_billing_pause_preserves_fallback_and_queued_posts(monkeypatch):
+    sent = routed(monkeypatch, lambda body: R(402))
+    state = gemini_state()
+    for _ in range(2):
+        assert extract.ask_json("p", "t", state, SETTINGS, NOW, purpose="recency") == {"from": "gemini"}
+    assert sent == [CEREBRAS, "https://gemini", "https://gemini"]
+    other = providers.configured({})["openrouter"]
+    assert providers.available(other, state, NOW, {other["key"]: "mock"})
+    monkeypatch.delenv("LLM_API_KEY")
+    queue = [item(1)]
+    assert extract.run(queue, state, SETTINGS, NOW)[1] == queue
+    assert "attempts" not in queue[0]
+    assert sent.count(CEREBRAS) == 1
+
+
+def test_billing_retry_timeout_does_not_start_more_probes(monkeypatch):
+    from datetime import timedelta
+
+    def timeout(body):
+        raise TimeoutError("unreachable")
+
+    sent = routed(monkeypatch, timeout)
+    state = {"provider_billing_retry": {"cerebras": NOW.isoformat()}}
+    p = providers.configured({})["cerebras"]
+    for purpose in ("analysis", "extract"):
+        assert providers.ask_json(p, "p", "t", state, NOW, purpose=purpose) == (None, None)
+    assert sent == [CEREBRAS]
+    assert state["providers"]["cerebras"]["count"] == 0
+    assert providers.available(p, state, NOW + timedelta(hours=1))
+
+
+@pytest.mark.parametrize("status,option", [
+    (400, "reasoning_effort"), (400, "response_format"), (404, None), (503, None),
+])
+def test_billing_probe_can_finish_its_own_retries(monkeypatch, status, option):
+    state = {"provider_billing_retry": {"cerebras": NOW.isoformat()}}
+    p = dict(providers.configured({})["cerebras"], models=["first", "second"])
+    requests = []
+
+    def reply(body):
+        requests.append(body)
+        assert not providers.available(p, state, NOW)
+        assert providers.ask_json(p, "other", "job", state, NOW) == (None, None)
+        if len(requests) == 1:
+            return R(status, text=option or "model unavailable")
+        return R(200, {"ok": True}, 10)
+
+    routed(monkeypatch, reply)
+    answer, model = providers.ask_json(p, "p", "t", state, NOW, effort="low")
+    assert answer == {"ok": True} and len(requests) == 2
+    if option:
+        assert model == "first" and option in requests[0] and option not in requests[1]
+        assert state["providers"]["cerebras"]["count"] == 1
+    else:
+        assert model == "second"
+    assert providers.available(p, state, NOW)
+    assert "cerebras" not in state["provider_billing_retry"]
+
+
+def test_billing_probe_respects_daily_cap_on_model_fallback(monkeypatch):
+    state = {"provider_billing_retry": {"cerebras": NOW.isoformat()}}
+    p = dict(providers.configured({})["cerebras"], models=["first", "second"], daily_max=1)
+    sent = routed(monkeypatch, lambda body: R(503, text="unavailable"))
+    assert providers.ask_json(p, "p", "t", state, NOW) == (None, None)
+    assert sent == [CEREBRAS]

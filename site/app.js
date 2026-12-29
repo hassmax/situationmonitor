@@ -314,6 +314,12 @@
   const eventIcon = (e) => { const [cat, icon] = catOf(e); return iconBadge(icon, cat, STATUS[e.status].conf); };
   let lastSeen = 0;
   try { lastSeen = Number(localStorage.getItem("gsm_lastSeen")) || 0; } catch (_) { /* storage blocked */ }
+  // Reloading, or coming back within half an hour, is the same visit: "new" still counts from the
+  // end of the visit before it (a reload used to empty it).
+  try {
+    if (lastSeen && Date.now() - lastSeen < HOUR / 2) lastSeen = Number(localStorage.getItem("gsm_newSince")) || 0;
+    else localStorage.setItem("gsm_newSince", String(lastSeen));
+  } catch (_) { /* storage blocked */ }
   // Events you have opened stop pulsing and lose the "new" mark (remembered in this browser for a week).
   let viewed = {};
   try { viewed = JSON.parse(localStorage.getItem("gsm_viewed") || "{}") || {}; } catch (_) { viewed = {}; }
@@ -337,10 +343,15 @@
     layers: { paths: true, supply: true, carriers: true },
     off: new Set(),  // "On the map" entries switched off
     query: "",
-    feedSort: "latest",  // or "important" (the "Important first" button)
+    asOf: 0,         // replay: the moment shown (ms); 0 is live (see "replay")
+    quick: "",       // the one-tap filter over the list: "new", "serious", "confirmed", or "" for all
+    feedSort: "important",  // most serious first; or "latest" (the button over the list)
     feedLimit: 250,
+    scenes: [],      // the Briefing's scenes (site/story.js)
+    film: null,      // ids of the events in the scene being shown, while the Briefing plays
     briefOpen: new Set(), brief: null, briefNum: null,
     selectedId: null,
+    boxId: null,        // the event in the opening's sliding box (startTour)
     arrived: null,      // ids of events that just arrived (they slide into the feed once)
     selectedHull: null,
     selectedFlow: null,
@@ -539,7 +550,7 @@
     return { lat: decl * 180 / Math.PI, lng };
   }
   function moveSun() {
-    const p = sunPoint(new Date()), c = world.getCoords(p.lat, p.lng, 0), n = Math.hypot(c.x, c.y, c.z) || 1;
+    const p = sunPoint(new Date(S.asOf || Date.now())), c = world.getCoords(p.lat, p.lng, 0), n = Math.hypot(c.x, c.y, c.z) || 1;
     night.sun[0] = c.x / n; night.sun[1] = c.y / n; night.sun[2] = c.z / n;
   }
   // full dark from 12° past the line (the end of nautical twilight), easing in from a little before sunset
@@ -547,8 +558,16 @@
     shader.uniforms.gsmSun = { value: night.sun };
     shader.vertexShader = "varying vec3 gsmDir;\n" + shader.vertexShader.replace("#include <begin_vertex>",
       "#include <begin_vertex>\n  gsmDir = normalize((modelMatrix * vec4(position, 1.0)).xyz);");
-    shader.fragmentShader = "uniform vec3 gsmSun;\nvarying vec3 gsmDir;\n" + shader.fragmentShader.replace("#include <color_fragment>",
-      "#include <color_fragment>\n  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.012, 0.016, 0.022), (1.0 - smoothstep(-0.21, 0.05, dot(normalize(gsmDir), gsmSun))) * 0.5);");
+    shader.fragmentShader = "uniform vec3 gsmSun;\nvarying vec3 gsmDir;\n" + shader.fragmentShader
+      // a thin lit edge where the sun is
+      .replace("#include <emissivemap_fragment>", `#include <emissivemap_fragment>
+  {
+    float gsmS = dot(normalize(gsmDir), gsmSun);
+    float gsmRim = pow(1.0 - clamp(dot(normalize(vNormal), normalize(vViewPosition)), 0.0, 1.0), 3.2);
+    totalEmissiveRadiance += gsmRim * smoothstep(-0.25, 0.35, gsmS) * vec3(0.16, 0.27, 0.42);
+  }`)
+      .replace("#include <color_fragment>",
+      "#include <color_fragment>\n  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.012, 0.016, 0.022), (1.0 - smoothstep(-0.21, 0.05, dot(normalize(gsmDir), gsmSun))) * 0.68);");
   }
   try {
     moveSun();
@@ -562,7 +581,7 @@
   const CONTROL_LINE = "rgba(236,212,160,0.75)";
   // The site's own front-line areas (pipeline/frontline/) carry their holder's colour.
   const hexRgb = (h) => [1, 3, 5].map((i) => parseInt(String(h || "#999999").slice(i, i + 2), 16));
-  const AREA_ALPHA = { occupied: 0.5, claimed: 0.22 };
+  const AREA_ALPHA = { occupied: 0.3, claimed: 0.14 };
   const pathColorOf = (p) => (p.control ? (p.color ? rgba(hexRgb(p.color), p.faint ? 0.45 : 0.85) : CONTROL_LINE) : borderColor(p.fid));
   const BORDER_RGBA = { active: [232, 232, 228, 0.7], hot: [190, 196, 204, 0.4], base: [165, 172, 182, 0.2] };
   const borderRgba = (id) => (S.active.has(id) ? BORDER_RGBA.active : S.hot.has(id) ? BORDER_RGBA.hot : BORDER_RGBA.base);
@@ -671,7 +690,8 @@
     return listed.some((t) => (S.region === "world" || S.region === t.id) &&
       (theaterId ? t.id === theaterId : countryId && (t.highlight || []).includes(countryId)));
   }
-  const controlLayers = () => [...((S.data && S.data.control) || []), ...((S.data && S.data.frontline && S.data.frontline.areas) || [])].filter(controlInRegion);
+  // none in a replay: the areas are today's
+  const controlLayers = () => S.asOf ? [] : [...((S.data && S.data.control) || []), ...((S.data && S.data.frontline && S.data.frontline.areas) || [])].filter(controlInRegion);
   // Infiltration (forces present, not in control) is hatched rather than filled.
   function hatchPattern(g) {
     if (hatch) return hatch;
@@ -914,6 +934,14 @@
       // once the library has made the picture's texture, the country table can take over
       let tries = 0;
       const whenLoaded = () => { if (mat.map) paintLand(); else if (++tries < 300) requestAnimationFrame(whenLoaded); };
+      // Two pictures can be on their way at once (plain land, then the one with territory shaded), and
+      // the older could arrive last and stay: the shading went missing on some loads. The canvas
+      // always holds the newest, so whichever picture arrives is replaced by it.
+      let checks = 0;
+      const newest = setInterval(() => {
+        if (mat.map && mat.map.image !== landCanvas) { mat.map.image = landCanvas; mat.map.needsUpdate = true; }
+        if (++checks > 40) clearInterval(newest);
+      }, 250);
       requestAnimationFrame(whenLoaded);
     });
   }
@@ -1092,8 +1120,8 @@
     const size = e.alert ? "md" : e.severity >= 3 ? "lg" : e.severity === 2 ? "md" : "sm";
     const px = markerPx(e, size);
     el.style.setProperty("--s", `${px.toFixed(1)}px`);
-    el.className = `mk cat-${cat} conf-${STATUS[e.status].conf} size-${size}${live && fx ? ` fx-${fx}` : ""}${e.id === S.selectedId ? " is-selected" : ""}${e.id === hotId ? " is-hot" : ""}${layoutClasses(el)}`;
-    el.style.setProperty("--fade", String(fade(e)));
+    el.className = `mk cat-${cat} conf-${STATUS[e.status].conf} size-${size}${live && fx ? ` fx-${fx}` : ""}${e.id === (S.selectedId || S.boxId) ? " is-selected" : ""}${e.id === hotId ? " is-hot" : ""}${layoutClasses(el)}`;
+    el.style.setProperty("--fade", String(S.film ? 1 : fade(e)));
     const label = labelIt ? (e.alert ? alertsText(e) : e.wave ? (e.launched ? `${e.launched} launched` : `${e.targets.length} places hit`) : e.place || "") : "";
     const btn = el.firstChild;
     // the count bubble's number (set by declutter) is kept unless the marker itself changed
@@ -1526,7 +1554,7 @@
     const hidden = new Set(), counts = new Map();
     if (clusterMode) {
       // the selected event always stays visible
-      for (const g of group(vis.filter((v) => v.d.isEvent && v.d.key !== `ev:${S.selectedId}`), R * 1.6)) {
+      for (const g of group(vis.filter((v) => v.d.isEvent && v.d.key !== `ev:${S.selectedId}` && v.d.key !== `ev:${S.boxId}`), R * 1.6)) {
         if (g.m.length < 3) continue;
         g.m.forEach((v, i) => { if (i === 0) { counts.set(v.d, g.m.length); v.d.el._members = g.m.map((x) => x.d.ev); } else hidden.add(v); });
       }
@@ -1802,17 +1830,16 @@
       const strip = document.getElementById("tension");
       const top = (strip && !strip.hidden ? strip : $(".brand")).getBoundingClientRect().bottom;  // the needles sit under the header
       world.globeOffset([0, (top - (window.innerHeight - sheet.top)) / 2]);
-    } else if (document.body.classList.contains("panels-hidden")) {
-      world.globeOffset([0, 0]);
     } else {
-      const left = $(".filters").getBoundingClientRect().right;
-      const right = window.innerWidth - $("#feed").getBoundingClientRect().left;
-      world.globeOffset([(left - right) / 2, 0]);
+      const has = (c) => document.body.classList.contains(c);
+      const left = has("show-layers") ? 320 : boxShown() ? (window.innerWidth < 1280 ? 352 : 400) : 0, right = has("show-list") ? listWidth() : 0;
+      world.globeOffset([has("panels-hidden") ? 0 : (left - right) / 2, 0]);
     }
     queueDeclutter();
   }
   window.addEventListener("resize", () => {
     mobileNow = window.innerWidth < 1024;
+    renderPulse();
     if (!isMobile()) $("#feed").style.height = "";
     else setSheet(S.sheet, true);
     layout();
@@ -1941,6 +1968,7 @@
   const alertedLike = (e) => alerted.some((a) => Date.now() - a.at < ALERT_QUIET && a.cat === catOf(e)[0]
     && km(a.lat, a.lon, e.lat, e.lon) <= ALERT_NEAR_KM);
   function queueAlerts(evs) {
+    if (S.film) return;  // not over the Briefing; they are in the list after it
     const seen = new Set([...alertQ.map((e) => e.id), alertNow && alertNow.e.id]);
     const picked = [];
     evs.filter((e) => !seen.has(e.id)).sort((a, b) => b.severity - a.severity || b._t - a._t).forEach((e) => {
@@ -2173,6 +2201,7 @@
 
     renderTheaters();
     renderSources();
+    buildScenes();
     render();
     updateFreshness();
     sailRecentMoves();
@@ -2185,7 +2214,9 @@
       if (INITIAL_LINK && openSharedLink(INITIAL_LINK)) { /* a shared route or needle */ }
       else if (hash && data.events.some((e) => e.id === hash)) select(hash, true);
       else if (/^CVN-\d{2}$/.test(hash) && S.fleet.some((c) => c.hull === hash)) selectCarrier(hash, true);
-      else focusHotspot();
+      else {
+        if (!startTour()) focusHotspot();
+      }
       if (params.has("alert")) {  // preview: the newest serious event in the window
         const pick = data.events.filter((e) => onMap(e) && passes(e) && !e.unchecked && e.severity >= 2).sort((a, b) => b._t - a._t)[0];
         if (pick) setTimeout(() => queueAlerts([pick]), 1500);
@@ -2213,7 +2244,7 @@
   // ------------------------------------------------------------------ opening view
   // The busiest, most serious area in the current window: events score by severity and confidence,
   // and each event's score counts everything within 400 km. The camera flies there on load.
-  const SEV_W = { 1: 1, 2: 2.5, 3: 6 };
+  const SEV_W = { 1: 1, 2: 2.5, 3: 6, 4: 10 };
   const CONF_W = { corroborated: 1, unconfirmed: 0.6, claimed: 0.4 };
   function hotspot() {
     const evs = visibleEvents().filter((e) => onMap(e) && !isDiplomacy(e));
@@ -2266,9 +2297,12 @@
   const inScope = (e) => (S.country ? involves(e, S.country) : theaterShown(e.theater));
   // Every time window follows when the event happened, even when new coverage arrives later.
   const hasFollowup = (e) => !e.alert && !e.possibly_old && onMap(e) && e._tu >= e._t + DAY;
+  // The one-tap filters over the list. They narrow the map and the counts too, like every filter.
+  const quickMatch = (e, k) => (k === "new" ? isNew(e) : k === "serious" ? e.severity >= 3 : k === "confirmed" ? e.status === "corroborated" : true);
   function passes(e, ignoreTheater = false) {
     if (e._archived) return false; // shared history never enters live counts or the latest list
-    if (e._t < Date.now() - S.windowH * HOUR) return false;
+    if (e._t < (S.asOf || Date.now()) - S.windowH * HOUR || (S.asOf && e._t > S.asOf)) return false;
+    if (S.quick && !quickMatch(e, S.quick)) return false;
     if (!ignoreTheater && !inScope(e)) return false;
     if (!S.statusOn.has(e.status)) return false;
     if (S.off.has(legendKey(e))) return false;
@@ -2283,7 +2317,7 @@
   function fade(e) {
     const doubt = e.possibly_old ? 0.55 : 1; // may be an old story: shown, but quieter
     if (S.windowH <= 6) return doubt;
-    const age = Date.now() - e._t;
+    const age = (S.asOf || Date.now()) - e._t;
     return doubt * clamp(1 - ((age - 6 * HOUR) / (S.windowH * HOUR - 6 * HOUR)) * 0.6, 0.4, 1);
   }
 
@@ -2344,12 +2378,12 @@
   function buildSupply() {
     const out = { flows: [], pledges: [] };
     if (!S.data || (S.off.has("crate") && S.off.has("coin"))) return out;
-    const since = Date.now() - S.windowH * HOUR;
+    const until = S.asOf || Date.now(), since = until - S.windowH * HOUR;
     const flows = new Map(), pledges = new Map();
     for (const e of S.data.events) {
       const t = e.transfer;
-      if (e._archived || e.type !== "arms_transfer" || !t || e._t < since || !inScope(e) || !S.statusOn.has(e.status)) continue;
-      if (!matches(e)) continue;
+      if (e._archived || e.type !== "arms_transfer" || !t || e._t < since || (S.asOf && e._t > until) || !inScope(e) || !S.statusOn.has(e.status)) continue;
+      if (!matches(e) || (S.quick && !quickMatch(e, S.quick))) continue;
       const kind = tkind(e);
       if (kind === "interdiction") continue;
       const money = isMoney(e);
@@ -2383,9 +2417,9 @@
       f.cargo = [...cargo.entries()].sort((a, b) => b[1] - a[1]).map(([w]) => w);
       f.status = bestStatus(ev);
       f.last = ev[0]._t;
-      f.active = Date.now() - f.last < S.windowH * HOUR;
+      f.active = until - f.last < S.windowH * HOUR;
       const bins = new Array(15).fill(0), binMs = (S.windowH * HOUR) / 15;
-      ev.forEach((e) => { const i = 14 - Math.floor((Date.now() - e._t) / binMs); if (i >= 0 && i < 15) bins[i] += Math.max(1, e.transfer.flights || 1); });
+      ev.forEach((e) => { const i = 14 - Math.floor((until - e._t) / binMs); if (i >= 0 && i < 15) bins[i] += Math.max(1, e.transfer.flights || 1); });
       f.bins = bins;
       return f;
     };
@@ -2437,7 +2471,8 @@
     }
   }
   // On the globe: carriers at sea, carriers that moved this week (so a return home is visible), and the one you selected.
-  const carrierOnMap = (c) => (S.country ? carrierNear(c, S.country) : S.region !== null) && S.layers.carriers && (!c.at_home || (c._moved && Date.now() - c._moved < 7 * DAY) || c.hull === S.selectedHull);
+  // None in a replay: the data holds today's positions, not last Tuesday's.
+  const carrierOnMap = (c) => !S.asOf && (S.country ? carrierNear(c, S.country) : S.region !== null) && S.layers.carriers && (!c.at_home || (c._moved && Date.now() - c._moved < 7 * DAY) || c.hull === S.selectedHull);
   const sailed = new Set();
   let sailing = false;
   function sailRecentMoves() {
@@ -2743,7 +2778,7 @@
   // How much an event matters: the map keeps the highest when it has too many to draw, and the list
   // puts them first when "Important first" is pressed.
   const importance = (e, now) => 2 * e.severity + CONF_RANK[e.status] + (now - e._t < 6 * HOUR ? 2 : 0) - (isDiplomacy(e) ? 1 : 0);
-  const byImportance = (evs) => { const now = Date.now(); return [...evs].sort((a, b) => importance(b, now) - importance(a, now) || b._t - a._t); };
+  const byImportance = (evs) => { const now = S.asOf || Date.now(); return [...evs].sort((a, b) => importance(b, now) - importance(a, now) || b._t - a._t); };
   let mapLeftOut = 0, mapCandidates = 0;
   function markerPick(evs) {
     mapCandidates = evs.length;
@@ -2751,6 +2786,7 @@
     if (!mapLeftOut) return evs;
     const keep = new Set(byImportance(evs).slice(0, MAX_MARKERS).map((e) => e.id));
     if (S.selectedId) keep.add(S.selectedId);
+    if (S.boxId) keep.add(S.boxId);
     return evs.filter((e) => keep.has(e.id));
   }
 
@@ -2763,7 +2799,7 @@
   function frameData() {
     const events = visibleEvents();
     const onGlobe = events.filter(onMap);
-    const mapEvents = markerPick(onGlobe);
+    const mapEvents = S.film ? S.data.events.filter((e) => S.film.has(e.id)) : markerPick(onGlobe);
     S.supply = buildSupply();
     return { events, mapEvents };
   }
@@ -2854,6 +2890,7 @@
     baseArcs = [...attackPaths(mapEvents), ...routeArcs, ...hitArcs(routeArcs)];
     pushArcs();
     updateActive(mapEvents);
+    syncBox(events);
     queueDeclutter();
     if (PERF && PERF.from) {  // a click or key that redrew the globe: how long until it showed
       const from = PERF.from;
@@ -2968,33 +3005,35 @@
     const el = document.getElementById("pulse");
     if (!el || !S.data || !el.getClientRects().length) return;  // hidden on phones
     const now = Date.now(), end = Math.ceil(now / HOUR) * HOUR, bins = new Array(PULSE_H).fill(0);
-    const was = S.windowH;
-    S.windowH = PULSE_H;
+    const was = S.windowH, asOf = S.asOf;
+    S.windowH = PULSE_H; S.asOf = 0;  // the bars always show the whole week; only the lit part moves
     let total = 0;
     for (const e of S.data.events) {
       if (!onMap(e) || !passes(e)) continue;
       const i = PULSE_H - 1 - Math.floor((end - 1 - e._t) / HOUR);
       if (i >= 0 && i < PULSE_H) { bins[i]++; total++; }
     }
-    S.windowH = was;
-    const key = bins.join(",") + "|" + was + "|" + end;
+    S.windowH = was; S.asOf = asOf;
+    const till = asOf ? clamp(PULSE_H - Math.round((end - asOf) / HOUR), 0, PULSE_H) : PULSE_H;
+    const open = (c) => !isMobile() && document.body.classList.contains(c);
+    const wide = window.innerWidth - (isMobile() ? 60 : 64) - (open("show-list") ? listWidth() : 0) - (open("show-layers") ? 320 : 0), key = wide + "|" + bins.join(",") + "|" + was + "|" + end + "|" + till;
     if (key === pulseKey) return;
     pulseKey = key;
-    const max = Math.max(1, ...bins), W = PULSE_H * 3, H = 34, lit = PULSE_H - was;
+    const step = Math.max(2, Math.floor(wide / PULSE_H)), max = Math.max(1, ...bins), W = PULSE_H * step, H = isMobile() ? 26 : 44, lit = Math.max(0, till - was);
     let bars = "", ticks = "";
     bins.forEach((n, i) => {
       if (!n) return;
       const h = Math.max(2, Math.round(Math.sqrt(n / max) * H));
-      bars += `<rect x="${i * 3}" y="${H - h}" width="2" height="${h}"${i >= lit ? ' class="on"' : ""}/>`;
+      bars += `<rect x="${i * step}" y="${H - h}" width="${Math.max(1, step - 2)}" height="${h}"${i >= lit && i < till ? ' class="on"' : ""}/>`;
     });
     const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     for (let i = 0; i < PULSE_H; i++) {
       const t = end - (PULSE_H - i) * HOUR;  // the start of this hour
-      if (new Date(t).getUTCHours() === 0) ticks += `<path d="M${i * 3 - 0.5} ${H + 2}v4"/><text x="${i * 3 + 3}" y="${H + 12}">${days[new Date(t).getUTCDay()]}</text>`;
+      if (new Date(t).getUTCHours() === 0) ticks += `<path d="M${i * step - 0.5} ${H + 2}v5"/><text x="${i * step + 6}" y="${H + 14}">${days[new Date(t).getUTCDay()]}</text>`;
     }
     const span = { 6: "6 hours", 24: "24 hours", 72: "3 days", 168: "7 days" }[was];
-    el.innerHTML = `<svg viewBox="0 0 ${W} ${H + 14}" width="${W}" height="${H + 14}" role="img" aria-label="Events an hour over the last 7 days: ${total} in all. The last ${span} are lit.">
-      <rect class="pulse-win" x="${lit * 3 - 2}" y="0" width="${was * 3 + 2}" height="${H}"/><path class="pulse-base" d="M0 ${H + 0.5}H${W}"/>${bars}<g class="pulse-days">${ticks}</g></svg>`;
+    el.innerHTML = `<svg viewBox="0 0 ${W} ${H + 16}" width="${W}" height="${H + 16}" role="img" aria-label="Events an hour over the last 7 days: ${total} in all. ${asOf ? `The ${span} up to the replayed moment` : `The last ${span}`} are lit.">
+      <rect class="pulse-win" x="${lit * step - 1}" y="0" width="${(till - lit) * step + 1}" height="${H}"/>${asOf ? `<path class="pulse-now" d="M${till * step - 0.5} -6V${H + 5}"/>` : ""}<path class="pulse-base" d="M0 ${H + 0.5}H${W}"/>${bars}<g class="pulse-days">${ticks}</g></svg>`;
   }
 
   // Tension needles (pipeline/tension.py; the owner, 2026-11-17: "NYT-like needles for tension in
@@ -3185,10 +3224,10 @@
     if ((e.wave || e.alert) && e.targets.length) extra.push(`${e.targets.length} ${e.targets.length === 1 ? "location" : "locations"}`);
     if (e.wave && e.launched) extra.push(`${e.launched} launched`);
     if (e.legal_basis) extra.push("Legal basis stated");
-    return `<li><button class="item sev-${e.severity}${isNew(e) ? " is-new" : ""}${S.arrived && S.arrived.has(e.id) ? " arrive" : ""}" type="button" data-id="${esc(e.id)}" ${e.id === S.selectedId ? 'aria-current="true"' : ""}>
+    return `<li><button class="item sev-${e.severity}${isNew(e) ? " is-new" : ""}${S.arrived && S.arrived.has(e.id) ? " arrive" : ""}" type="button" data-id="${esc(e.id)}" ${e.id === (S.selectedId || S.boxId) ? 'aria-current="true"' : ""}>
       ${eventIcon(e)}
       <span>
-        <span class="item-meta"><span class="item-type">${esc(typeLabel(e))}</span><span class="item-place">${esc(metaLine(e))}</span><time datetime="${esc(e.time)}">${esc(agoShort(e._t))}</time></span>
+        <span class="item-meta"><span class="item-type">${esc(typeLabel(e))}</span><span class="item-place">${esc(metaLine(e))}</span><time datetime="${esc(e.time)}">${esc(S.asOf ? new Date(e._t).toISOString().slice(11, 16) : agoShort(e._t))}</time></span>
         <span class="item-summary">${esc(e.summary)}</span>
         <span class="item-foot"><span class="conf-text conf-${STATUS[e.status].conf}">${esc(STATUS[e.status].label)}</span><span>${esc(names[e.theater] || e.theater)}</span>
           ${extra.map((x) => `<span>${esc(x)}</span>`).join("")}<span>${e.sources_count} ${e.sources_count === 1 ? "source" : "sources"}</span></span>
@@ -3404,6 +3443,7 @@
 
   function openBrief(target, refresh = false) {
     if (!S.data) return;
+    if (S.asOf) leaveReplayFor("Briefs cover today");  // never beside a past map
     if (!refresh) { closeFly(); hotEvent(null); stopLaunches(); stopRouteBurst(); }
     S.selectedId = null; S.selectedHull = null; S.selectedFlow = null;
     S.brief = target;
@@ -3417,14 +3457,80 @@
     if (!refresh) render();
   }
 
+  // One tap over the list: all, new, most serious, corroborated. Each says how many it would show.
+  const QUICK = [["", "All"], ["new", "New"], ["serious", "Most serious"], ["confirmed", "Corroborated"]];
+  function renderQuick() {
+    const box = $("#quick");
+    if (!box || !S.data) return;
+    const was = S.quick;
+    S.quick = "";
+    const all = S.data.events.filter((e) => passes(e));
+    S.quick = was;
+    box.innerHTML = QUICK.filter(([k]) => k !== "new" || !S.asOf).map(([k, label]) => `<button type="button" data-quick="${k}" aria-pressed="${k === was}"${k === "new" ? ` title="${lastSeen ? "Since your last visit, and the last hour" : "In the last hour"}"` : ""}>${label} <b>${all.filter((e) => quickMatch(e, k)).length}</b></button>`).join("");
+  }
+  // Places a search names: a region, country, carrier or city to go straight to, listed over the events.
+  let countryNames = null;
+  function jumpTargets(query) {
+    const q = String(query || "").trim().toLowerCase();
+    if (q.length < 2) return [];
+    if (!countryNames) countryNames = [...ISO_NUM.keys()].map((iso) => [iso, countryName(iso)]);
+    const out = [], at = (name) => { const n = name.toLowerCase(); return n.startsWith(q) ? 0 : n.split(/[^\p{L}\p{N}]+/u).some((w) => w.startsWith(q)) ? 1 : -1; };
+    const add = (kind, id, name) => { const rank = at(name); if (rank >= 0) out.push({ kind, id, name, rank }); };
+    S.theaters.filter((t) => t.listed !== false).forEach((t) => add("Region", t.id, t.name));
+    countryNames.forEach(([iso, name]) => add("Country", iso, name));
+    S.fleet.forEach((c) => add("Carrier", c.hull, c.short || c.name));
+    const seen = new Set();
+    for (const list of Object.values(CITIES)) for (const c of list) if (!seen.has(c[0])) { seen.add(c[0]); add("City", c[0], c[0]); }
+    return out.sort((a, b) => a.rank - b.rank).slice(0, 4);
+  }
+  const jumpHtml = () => jumpTargets(S.query).map((j) => `<li class="jump"><button type="button" data-jump="${esc(j.kind)}" data-jump-id="${esc(j.id)}"><span class="jump-k">${esc(j.kind)}</span><span>${esc(j.name)}</span><span aria-hidden="true">↗</span></button></li>`).join("");
+  function jumpTo(kind, id) {
+    clearTimeout(searchTimer);
+    clearTimeout(searchGlobeTimer);
+    $("#search").value = ""; S.query = "";
+    if (isMobile()) { $("#search").blur(); setSheet(1); }
+    if (kind === "Region") selectRegion(id);
+    else if (kind === "Country") openBrief({ iso: id });
+    else if (kind === "Carrier") selectCarrier(id, true);
+    else {
+      const c = Object.values(CITIES).flat().find((x) => x[0] === id);
+      if (c) zoomTo(c[1], c[2], 0.5);
+      renderSoon();
+    }
+  }
+  // Headings in the latest list, so a long day reads in stretches.
+  function whenLabel(t, now) {
+    const h = (now - t) / HOUR;
+    if (h < 1) return S.asOf ? "The hour before" : "Last hour";
+    if (h < 3) return S.asOf ? "1 to 3 hours before" : "1 to 3 hours ago";
+    if (h < 6) return S.asOf ? "3 to 6 hours before" : "3 to 6 hours ago";
+    if (h < 12) return S.asOf ? "6 to 12 hours before" : "6 to 12 hours ago";
+    if (h < 24) return S.asOf ? "12 to 24 hours before" : "12 to 24 hours ago";
+    return new Date(t).toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
+  }
+  // The list's own order, for the headings and for stepping from one open event to the next.
+  // Most serious first, strictly: severity, then what was done before what was said, then how well
+  // confirmed, then how many sources report it, then newest (the owner, 2026-12-28, when four dead in
+  // Kyiv came before the US attack on Cuba, both severity 3, only for being an hour newer). A possibly
+  // old story goes to the end.
+  const bySeverity = (evs) => [...evs].sort((a, b) => !!a.possibly_old - !!b.possibly_old || b.severity - a.severity
+    || isDiplomacy(a) - isDiplomacy(b) || CONF_RANK[b.status] - CONF_RANK[a.status] || (b.sources_count || 0) - (a.sources_count || 0) || b._t - a._t);
+  const feedOrder = (events) => (S.feedSort === "important" ? bySeverity(events) : events);
+
   const FEED_PAGE = 250;  // the list is built in pages; a busy week has 1,000+ events
   function renderFeed(events) {
     const list = $("#feedList");
     const names = Object.fromEntries(S.theaters.map((t) => [t.id, t.name]));
-    const top = briefTeaser();
+    const top = jumpHtml() + (S.asOf ? "" : briefTeaser());  // the brief is about now, not a replayed moment
+    renderQuick();
     $("#feedCount").textContent = `${events.length}`;
-    $("#feedTitle").textContent = S.feedSort === "important" ? "Most important" : "Latest";
+    if ($("#listN")) $("#listN").textContent = `${events.length}`;
+    $("#feedTitle").textContent = S.asOf ? "Replay" : S.feedSort === "important" ? "Most serious" : "Latest";
     if (!events.length) {
+      if (S.quick || S.asOf) {
+        list.innerHTML = top + `<li class="empty"><strong>${S.quick === "new" ? "Nothing new here since your last visit." : "Nothing here."}</strong>${S.asOf ? "No events match at this moment of the replay." : "Choose All to see every event in the time window."}</li>`;
+        return;
+      }
       if (S.country) {
         list.innerHTML = top + `<li class="empty"><strong>Nothing involving ${esc(countryName(S.country))} in the ${esc(windowText())}.</strong>Widen the time window, or show more event types or confidence levels.</li>`;
         return;
@@ -3441,7 +3547,7 @@
     // Newest first, or with "Important first" (a review the owner passed on, 2026-10-16: routine
     // diplomacy and procurement led the list beside attacks) the most serious and best confirmed
     // first, newest first among equals. Either way only the events in the time window.
-    const ordered = S.feedSort === "important" ? byImportance(events) : events;
+    const ordered = feedOrder(events);
     const shown = ordered.slice(0, S.feedLimit);
     // The counts add up (a review the owner passed on, 2026-10-16: "160 plotted and 140 omitted,
     // while the feed count is 311"): moves of arms or forces are drawn as routes, not markers.
@@ -3450,7 +3556,14 @@
     const capNote = mapLeftOut ? `<li class="map-note"><details><summary>The map draws ${MAX_MARKERS} of these ${events.length} events</summary>
       Of these ${events.length} events, ${mapCandidates} are marked by place and the map draws the ${MAX_MARKERS} most serious and best-confirmed of them (${mapLeftOut} left off)${routes ? `; the other ${routes} are arms or forces moved, drawn as routes` : ""}. Search, or hide some kinds under “On the map”, to see the rest on the map.</details></li>` : "";
     const more = events.length - shown.length;
-    list.innerHTML = top + capNote + shown.map((e) => itemHtml(e, names)).join("")
+    const now = S.asOf || Date.now();
+    let when = "";
+    const rows = shown.map((e) => {
+      const label = S.feedSort === "important" ? (e.possibly_old ? "Possibly old stories" : { 4: "Exceptional", 3: "Most serious", 2: "Serious" }[e.severity] || "Other events") : whenLabel(e._t, now), head = label !== when ? `<li class="feed-when"><h3>${esc(label)}</h3></li>` : "";
+      when = label;
+      return head + itemHtml(e, names);
+    }).join("");
+    list.innerHTML = top + capNote + rows
       + (more > 0 ? `<li class="more"><button class="linkish" type="button" data-more>Show ${Math.min(FEED_PAGE, more)} more (${more} not shown)</button></li>` : "");
   }
 
@@ -3466,7 +3579,7 @@
 
   function renderSideLists() {
     // Carrier positions are global context, dimmed in regional focus.
-    const fleet = S.region === null ? [] : S.fleet;
+    const fleet = S.region === null || S.asOf ? [] : S.fleet;
     const at = fleet.filter((c) => !c.at_home).length;
     $("#fleetNote").textContent = fleet.length ? `${at} of ${fleet.length} at sea` : "";
     $("#fleetList").innerHTML = fleet.length ? fleet.map((c) => `
@@ -3475,6 +3588,7 @@
         <span class="side-name">${esc(c.short || c.name)}</span>
         <span class="side-meta">${esc(c.heading_to ? `→ ${c.heading_to.place || "en route"}` : c.at_home ? (c.place || "").split(/[,(]/)[0].trim() : c.place || "")}</span>
       </button></li>`).join("")
+      : S.asOf ? '<li class="muted small">Not shown in a replay. Only today\u2019s positions are known.</li>'
       : S.region === null ? '<li class="muted small">Regions are hidden. Choose a theater or Worldwide to show positions.</li>'
         : '<li class="muted small">No positions yet. They come from USNI News\u2019 daily Fleet and Marine Tracker.</li>';
     // supply routes
@@ -3536,8 +3650,9 @@
     closeDetail();  // stops event/route playback, clears the share hash, and returns to the list
     $("#feedList").scrollTop = 0;
     $("#focusToast").hidden = true;
-    const camera = theater ? theater.camera : region === "world" ? { lat: 25, lng: 10, altitude: 2.6 } : null;
+    const camera = theater ? theater.camera : region === "world" ? { lat: 22, lng: 28, altitude: isMobile() ? 2.6 : 1.9 } : null;
     if (camera) flyTo(camera);
+    endTour();
     if (isMobile()) toggleFilters(false);
   }
 
@@ -3553,6 +3668,7 @@
     return clamp(span / 15, 0.4, 1.8);
   }
   function flyTo(camera) {
+    endTour();
     const altitude = isMobile() ? camera.altitude + 0.5 : camera.altitude;
     world.pointOfView({ ...camera, altitude }, reduceMotion ? 0 : flyMs(camera.lat, camera.lng, altitude));
   }
@@ -3593,7 +3709,7 @@
     });
     const byStatus = {};
     for (const e of S.data.events) {
-      if (e._archived || !onMap(e) || e._t < now - S.windowH * HOUR || !inScope(e)) continue;
+      if (e._archived || !onMap(e) || e._t < (S.asOf || now) - S.windowH * HOUR || (S.asOf && e._t > S.asOf) || !inScope(e) || (S.quick && !quickMatch(e, S.quick))) continue;
       byStatus[e.status] = (byStatus[e.status] || 0) + 1;
     }
     document.querySelectorAll("[data-status-count]").forEach((el) => { el.textContent = byStatus[el.dataset.statusCount] || 0; });
@@ -3641,13 +3757,16 @@
 
   // ------------------------------------------------------------------ details
   function showDetail(html, refresh) {
+    endTour();
     const keep = refresh ? $("#detail").scrollTop : 0;
     $("#detail").innerHTML = `<button class="back" type="button" id="backBtn"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M10 3 5 8l5 5"/></svg>Back to the list</button>${html}`;
+    if (!document.body.classList.contains("show-list")) { S.listByDetail = true; setDrawer("list", true); }
     $("#feedList").hidden = true;
     $("#feedHead").hidden = true;
     $("#detail").hidden = false;
     $("#detail").scrollTop = keep;
     $("#backBtn").addEventListener("click", () => closeDetail());
+    if (S.selectedId) addSteps();
     $("#detail").querySelectorAll("[data-goto]").forEach((b) => b.addEventListener("click", () => {
       const [lat, lon] = b.dataset.goto.split(",").map(Number);
       zoomTo(lat, lon, Math.min(world.pointOfView().altitude, 1.2));
@@ -3656,6 +3775,24 @@
     if (!isMobile() && !refresh) $("#backBtn").focus({ preventScroll: true });
     if (isMobile() && !refresh) peekDetail();
   }
+  // From one open event to the next in the list's order, without going back to the list.
+  const stepIndex = () => { const l = feedOrder(visibleEvents()); return [l, l.findIndex((e) => e.id === S.selectedId)]; };
+  function addSteps() {
+    const [list, i] = stepIndex();
+    if (i < 0) return;  // opened from a link, outside the current filters
+    const nav = document.createElement("span");
+    nav.className = "steps";
+    nav.innerHTML = `<span>${i + 1} of ${list.length}</span><button type="button" data-step="-1" aria-label="Previous event"${i ? "" : " disabled"}>‹</button><button type="button" data-step="1" aria-label="Next event"${i < list.length - 1 ? "" : " disabled"}>›</button>`;
+    nav.addEventListener("click", (ev) => { const b = ev.target.closest("[data-step]"); if (b) stepEvent(Number(b.dataset.step)); });
+    $("#backBtn").after(nav);
+  }
+  function stepEvent(by) {
+    const [list, i] = stepIndex(), next = list[S.selectedId ? i + by : 0];
+    if (!next || (S.selectedId && i < 0)) return;
+    S.lastFocus = next.id;
+    select(next.id, true);
+  }
+
   // On a phone, opening an event raises the list only as far as its headline and place; drag it
   // up for the rest. A sheet the reader already raised further stays where it is.
   function peekDetail() {
@@ -3682,17 +3819,18 @@
     history.replaceState(null, "", APP_ROOT.pathname + location.search);
     document.title = "Global Situation Monitor";
     hideDetail();
+    if (S.listByDetail) setDrawer("list", false);
     render();
     if (S.lastFocus) { const again = document.querySelector(`[data-id="${CSS.escape(S.lastFocus)}"]`); if (again) again.focus(); }
   }
   // Camera moves take as long as the trip: a short hop is quick, a flight across the world slower
-  // (it was 1.1 s for every move).
+  // (1.1 s for every move at first; halved on 2026-12-28, when the owner asked for "incredibly responsive").
   function flyMs(lat, lng, altitude) {
     const pov = world.pointOfView();
     const zoom = Math.abs(Math.log2(Math.max(0.05, altitude) / Math.max(0.05, pov.altitude)));
-    return Math.round(clamp(420 + 0.11 * km(pov.lat, pov.lng, lat, lng) + 260 * zoom, 420, 1900));
+    return Math.round(clamp(260 + 0.055 * km(pov.lat, pov.lng, lat, lng) + 150 * zoom, 260, 1000));
   }
-  const zoomTo = (lat, lng, altitude) => world.pointOfView({ lat, lng, altitude }, reduceMotion ? 0 : flyMs(lat, lng, altitude));
+  const zoomTo = (lat, lng, altitude) => { endTour(); world.pointOfView({ lat, lng, altitude }, reduceMotion ? 0 : flyMs(lat, lng, altitude)); };
 
   // The reports behind each event are published apart from the events (pipeline/publish.py), in
   // REPORT_BUCKETS small files chosen by a hash of the event id, and fetched when an event is opened
@@ -3770,6 +3908,7 @@
   function select(id, fly) {
     const e = S.data && S.data.events.find((x) => x.id === id);
     if (!e) return;
+    endTour();
     stopRouteBurst();
     hotEvent(null);
     const fresh = id !== S.selectedId;
@@ -3944,6 +4083,7 @@
   function selectCarrier(hull, fly) {
     const c = S.fleet.find((x) => x.hull === hull);
     if (!c) return;
+    if (S.asOf) leaveReplayFor("Carrier positions are today's");
     stopLaunches();
     stopRouteBurst();
     S.selectedHull = hull; S.selectedId = null; S.selectedFlow = null;
@@ -4033,6 +4173,435 @@
     });
   }
 
+  // ------------------------------------------------------------------ the opening: the five most serious events, one box each
+  // The owner, 2026-12-28, of the version with lights on the ground: "I want the icons to appear,
+  // events to be listed. Globe takes you to the most serious events first. Opens up with a sliding
+  // box. Make the user interface incredibly responsive and dynamic. Limit lights and other
+  // non-essential things." And after trying it: "Only top 5 events should be shown with
+  // sliding boxes. It should be automatic. Also when 5 events are over, goes to full screen with
+  // layers and events tabs." So the box belongs to the opening tour alone; every other event opens
+  // its full report. Moving between the five redraws nothing but two markers, a row and the box.
+  const TOUR_N = 5, TOUR_MS = 4000;
+  let boxRing = null, boxHtml = "", boxData = "", tour = null, tourTimer = 0, pressed = false, boxLineAt = "";
+  const listWidth = () => (window.innerWidth < 1280 ? 340 : 400);
+  const boxEvent = () => S.boxId && S.data && S.data.events.find((e) => e.id === S.boxId);
+  const boxShown = () => !!(S.boxId && !S.film && !S.asOf && $("#detail").hidden && !document.body.classList.contains("panels-hidden"));
+  // Several entries can be one incident reported apart. The opening shows five different
+  // stories, so it passes over those, and over possibly old ones; the list still has every one.
+  // The same attacker hitting the same country the same way within a day counts as one story, too.
+  // Told from the attacker's own capital, the country struck is among the other parties.
+  const target = (e) => (e.country && e.country !== e.attacker ? e.country : null);
+  const struck = (e) => (target(e) ? [target(e)] : (e.parties || []).filter((c) => c !== e.attacker));
+  const sameStory = (a, b) => a.type === b.type && !(a.attacker && b.attacker && a.attacker !== b.attacker)
+    && !(target(a) && target(b) && target(a) !== target(b)) && ((km(a.lat, a.lon, b.lat, b.lon) < 300 && Math.abs(a._t - b._t) < 3 * DAY)
+    || (!!a.attacker && a.attacker === b.attacker && Math.abs(a._t - b._t) < DAY && struck(a).some((c) => struck(b).includes(c))));
+  const canOpen = (e) => onMap(e) && !e.possibly_old;
+  const openable = () => new Map(visibleEvents().filter(canOpen).map((e) => [e.id, e]));
+  const topStories = (events) => bySeverity(events).filter(canOpen)
+    .reduce((top, e) => (top.length < TOUR_N && !top.some((t) => sameStory(t, e)) ? [...top, e] : top), []);
+  function boxBody(e) {
+    const theater = (S.theaters.find((t) => t.id === e.theater) || {}).name || "", n = (v, w) => (v ? `<span><b>${v}</b> ${w} (reported)</span>` : "");
+    const names = [...new Set(e.src || [])].slice(0, 3);
+    return `<p class="box-k">${eventIcon(e)}<span>${esc(typeLabel(e))}</span><time datetime="${esc(e.time)}">${esc(ago(e._t))}</time></p>
+      <h2${e.summary.length > 110 ? ' class="long"' : ""}>${esc(e.summary)}</h2>
+      <p class="box-w">${esc(metaLine(e) || "Unnamed location")}${theater ? `, ${esc(theater)}` : ""}${e.approx ? " (approximate location)" : ""}</p>
+      <p class="box-c"><span class="conf-text conf-${STATUS[e.status].conf}">${esc(STATUS[e.status].label)}</span>${e.possibly_old ? "<span>Possibly an old story</span>" : ""}${e.unchecked ? "<span>Not yet checked against earlier reports</span>" : ""}${n(e.killed, "killed")}${n(e.injured, "injured")}</p>
+      <ul class="box-src">${names.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
+  }
+  function boxSources(e) {  // the names become links once the reports file is here
+    const version = boxData = S.data.generated_at;
+    reportsFor(e).then((reports) => {
+      if (S.boxId !== e.id || !reports || version !== S.data.generated_at) return;  // an answer about older data
+      const seen = new Set(), list = reports.filter((r) => r.source && !seen.has(r.source) && seen.add(r.source)).slice(0, 3);
+      const ul = $("#boxText .box-src");
+      if (ul && list.length) ul.innerHTML = list.map((r) => `<li><a href="${esc(safeUrl(r.url))}" target="_blank" rel="noopener noreferrer">${esc(r.source)}</a></li>`).join("");
+    }).catch(() => { /* the names stay */ });
+  }
+  function drawBox(e, way) {
+    const html = boxBody(e), live = openable(), ids = tour.ids.filter((id) => live.has(id)), at = ids.indexOf(e.id), text = $("#boxText");
+    $("#boxAt").textContent = `${at + 1} of ${ids.length}`;
+    $("#boxPrev").disabled = at < 1;
+    $("#boxNext").setAttribute("aria-label", at === ids.length - 1 ? "Finish and show the whole globe" : "Next event");
+    if (html === boxHtml && way === undefined) { if (boxData !== S.data.generated_at) boxSources(e); return; }
+    boxHtml = html;
+    text.innerHTML = html;
+    boxSources(e);
+    if (way === undefined) return;
+    text.style.setProperty("--from", `${way < 0 ? -36 : 36}px`);
+    text.classList.remove("slide"); void text.offsetWidth; text.classList.add("slide");
+  }
+  function markBox(id) {  // the marker, its ring and its row
+    const was = S.boxId, e = id && S.data.events.find((x) => x.id === id);
+    S.boxId = id;
+    for (const [k, on] of [[was, false], [id, true]]) {
+      if (!k) continue;
+      const el = elCache.get(`ev:${k}`), row = document.querySelector(`#feedList .item[data-id="${CSS.escape(k)}"]`);
+      if (el) el.classList.toggle("is-selected", on);
+      if (row) { if (on) { row.setAttribute("aria-current", "true"); if (!isMobile()) row.scrollIntoView({ block: "nearest" }); } else row.removeAttribute("aria-current"); }
+    }
+    ringBox(e);
+  }
+  function ringBox(e) {
+    if (boxRing) extraRings.delete(boxRing);
+    boxRing = e ? { lat: e.lat, lon: e.lon, rgb: ACCENT, alpha: 0.85, max: 3.2, speed: reduceMotion ? 0 : 2.4, period: 1300 } : null;
+    if (boxRing) extraRings.add(boxRing);
+    pushRings();
+  }
+  function openBox(e, way) {
+    closeFly(); hotEvent(null);
+    const first = $("#box").hidden;
+    markBox(e.id);
+    drawBox(e, way);
+    $("#box").hidden = false;
+    if (isMobile()) setSheet(0);
+    if (first) layout();
+    const alt = isMobile() ? 1.9 : 1.15;
+    world.pointOfView({ lat: e.lat - (isMobile() ? alt * 7 : 0), lng: e.lon, altitude: alt }, reduceMotion ? 0 : flyMs(e.lat, e.lon, alt));
+    if (!S.html.some((d) => d.key === `ev:${e.id}`)) renderSoon();  // it was over the marker cap
+    queueDeclutter();
+    boxLineSoon();
+  }
+
+  // The tour runs by itself. Touching the globe or the list only gives the reader a fresh four
+  // seconds; Pause, or moving into the box with the keyboard, holds it. Opening anything else, or
+  // going anywhere else, ends it where it is (endTour). After the last box: the whole
+  // globe, with Events and Layers open beside it ("event and layers should open automatically once
+  // the first 5 events are done"); a window too narrow for both, or a phone, opens Events only.
+  function startTour() {
+    const top = topStories(visibleEvents());
+    if (!top.length) return false;
+    tour = { ids: top.map((e) => e.id), paused: reduceMotion };
+    openBox(top[0], 1);
+    runTour();
+    return true;
+  }
+  function runTour() {
+    clearTimeout(tourTimer);
+    if (!tour) return;
+    const bar = $("#box .box-time");
+    $("#boxTour").textContent = tour.paused ? "Play" : "Pause";
+    bar.style.animation = "none";
+    if (tour.paused) return;
+    void bar.offsetWidth;
+    bar.style.animation = `film-fill ${TOUR_MS}ms linear both`;
+    tourTimer = setTimeout(() => {
+      // someone is dragging, typing a search or reading a card: wait
+      if (document.hidden || pressed || !fly.hidden || document.activeElement.matches("input[type=search], input[type=text]")) runTour();
+      else stepTour(1);
+    }, TOUR_MS);
+  }
+  function stepTour(by) {  // to the next of the five still on the map; past the last, the whole globe
+    const shown = openable();
+    let i = tour.ids.indexOf(S.boxId) + by;
+    while (tour.ids[i] && !shown.has(tour.ids[i])) i += by;
+    if (i < 0) return;
+    if (!tour.ids[i]) { finishTour(); return; }
+    openBox(shown.get(tour.ids[i]), by);
+    runTour();
+  }
+  function endTour() {
+    if (!tour) return;
+    tour = null;
+    clearTimeout(tourTimer);
+    markBox(null);
+    $("#box").hidden = true;
+    layout();
+    queueDeclutter();
+  }
+  function finishTour() {
+    if (!tour) return;
+    const inBox = $("#box").contains(document.activeElement);
+    endTour();
+    setDrawer("list", true);
+    $("#feedList").scrollTop = 0;
+    if (!isMobile()) { if (window.innerWidth >= 1250) setDrawer("layers", true); }
+    if (inBox) $(isMobile() ? "#sheetHandle" : "#listBtn").focus({ preventScroll: true });
+    world.pointOfView({ lat: 24, lng: 34, altitude: isMobile() ? 3.6 : 1.95 }, reduceMotion ? 0 : 1300);
+  }
+  // After every redraw: the box follows new data; if its event is gone, the next one is shown.
+  function syncBox(events) {
+    if (!tour) return;
+    if (S.asOf || S.film) { endTour(); return; }
+    const id = S.boxId, e = events.find((x) => x.id === id && canOpen(x));
+    if (!e) { setTimeout(() => { if (tour && S.boxId === id && !openable().has(id)) stepTour(1); }, 0); return; }
+    if (boxRing && (boxRing.lat !== e.lat || boxRing.lon !== e.lon)) ringBox(e);
+    drawBox(e); boxLineSoon();
+  }
+  for (const k of ["pointerdown", "pointerup", "pointercancel", "wheel", "keydown"]) document.addEventListener(k, () => {
+    if (k.startsWith("pointer")) pressed = k === "pointerdown";
+    if (tour) runTour();
+  }, { capture: true, passive: true });
+
+  // A line from the box to the event's own marker, kept true as the globe turns.
+  let lineFrame = 0;
+  function boxLineSoon() { if (!lineFrame) lineFrame = requestAnimationFrame(drawBoxLine); }
+  function drawBoxLine() {
+    lineFrame = 0;
+    const svg = $("#boxLine"), e = boxShown() && !isMobile() ? boxEvent() : null;
+    let d = "";
+    if (e) {
+      const pov = world.pointOfView(), edge = (Math.acos(1 / (1 + pov.altitude)) * 180) / Math.PI;
+      const s = km(pov.lat, pov.lng, e.lat, e.lon) / 111.2 < edge - 1 && world.getScreenCoords(e.lat, e.lon, 0.014);
+      const b = s && $("#box").getBoundingClientRect(), m = s && S.html.find((x) => x.key === `ev:${e.id}`);
+      if (s) {
+        const x = s.x + ((m && m._dx) || 0), y = s.y + ((m && m._dy) || 0), r = ((m && m.s) || 26) / 2 + 5;
+        if (x - r > b.right + 12) { const y0 = Math.round(b.top + 44), x1 = Math.max(b.right + 12, x - Math.abs(y - y0) * 0.5 - r); d = `M${Math.round(b.right)} ${y0}H${Math.round(x1)}L${Math.round(x - r * 0.8)} ${Math.round(y + (y0 < y ? -r : r) * 0.6)}`; }
+      }
+    }
+    if (d !== boxLineAt) { boxLineAt = d; svg.firstElementChild.setAttribute("d", d); }
+    if (e) boxLineSoon();
+  }
+  function wireBox() {
+    $("#boxClose").addEventListener("click", finishTour);
+    $("#boxTour").addEventListener("click", () => { if (tour) { tour.paused = !tour.paused; runTour(); } });
+    $("#box").addEventListener("focusin", (ev) => { if (tour && ev.target.matches(":focus-visible")) { tour.paused = true; runTour(); } });
+    $("#boxPrev").addEventListener("click", () => { if (tour) stepTour(-1); });
+    $("#boxNext").addEventListener("click", () => { if (tour) stepTour(1); });
+    $("#boxFull").addEventListener("click", () => { if (S.boxId) select(S.boxId, true); });
+    let from = null;  // on a touch screen, swipe the box
+    $("#box").addEventListener("touchstart", (ev) => { from = [ev.touches[0].clientX, ev.touches[0].clientY]; }, { passive: true });
+    $("#box").addEventListener("touchend", (ev) => {
+      const t = ev.changedTouches[0], dx = from ? t.clientX - from[0] : 0;
+      if (Math.abs(dx) > 50 && Math.abs(dx) > 2 * Math.abs(t.clientY - from[1]) && tour) stepTour(dx < 0 ? 1 : -1);
+      from = null;
+    }, { passive: true });
+  }
+
+  // Drawers: the events on the right, the regions and layers on the left. Phones keep the sheet.
+  function setDrawer(which, open) {
+    if (which === "list") { if (!open) S.listByDetail = false; if (isMobile()) { if (open && S.sheet < 1) setSheet(1); } }
+    if (isMobile() && which === "layers") { toggleFilters(open); return; }
+    document.body.classList.toggle(`show-${which}`, open);
+    if (open && !isMobile() && window.innerWidth < 1250) document.body.classList.remove(which === "list" ? "show-layers" : "show-list");
+    for (const [id, c] of [["#listBtn", "show-list"], ["#layersBtn", "show-layers"]]) $(id).setAttribute("aria-expanded", String(document.body.classList.contains(c)));
+    if (which === "list" && !open && !$("#detail").hidden) closeDetail();
+    layout();
+    renderPulse();
+  }
+
+  // The keyboard's view of the list: on phones it is the sheet, open or not, however it was opened.
+  const listOpen = () => (isMobile() ? S.sheet > 0 : document.body.classList.contains("show-list"));
+  const closeList = () => { setDrawer("list", false); setSheet(0); };
+
+  // A scene that is one event is told in the event's own sentence, with its place beside the region.
+  const oneEvent = (s) => (s.id.startsWith("event-") ? { ...s, told: s, kicker: s.title && !s.kicker.includes(s.title) ? `${s.kicker} · ${s.title}` : s.kicker, title: s.body, body: "", long: s.body.length > 90 } : { ...s, told: s });
+  function buildScenes() {
+    try { S.scenes = window.GSMStory ? window.GSMStory.build(S.data, Date.now()).map(oneEvent) : []; } catch (err) { console.error(err); S.scenes = []; }
+    if (S.film) reconcileFilm();
+  }
+  const sceneStatus = (s) => (STATUS[s.status] ? `<span class="conf-text conf-${STATUS[s.status].conf}">${esc(STATUS[s.status].label)}</span>` : "");
+  const sceneTrend = (s) => (TREND[s.trend] ? `<span>${esc(TREND[s.trend][1])}</span>` : "");
+  // The Briefing: the globe flies from one development to the next, each with its words and its
+  // evidence. It shows only what story.js took from the published data; nothing is written here.
+  const FILM_MS = 11000;
+  let filmList = [], filmAt = 0, filmTimer = 0, filmPaused = false, filmVoice = false, filmCam = null, filmLeft = FILM_MS, filmFrom = 0, filmDrift = 0;
+  const canSpeak = "speechSynthesis" in window;
+  let listWasOpen = false;  // the list was open, and opens again afterwards
+  function startFilm() {
+    endTour();
+    if (!S.scenes.length || S.film) return;
+    if (S.asOf) exitReplay();
+    if (!$("#detail").hidden) closeDetail();
+    listWasOpen = !isMobile() && listOpen();
+    setDrawer("list", false); setDrawer("layers", false);
+    if (isMobile()) toggleFilters(false);
+    closeFly(); endAlert(); alertQ.length = 0;
+    filmCam = world.pointOfView();
+    filmPaused = reduceMotion;
+    filmList = S.scenes.map(pinScene);  // its own copy: a refresh mustn't swap scenes under the reader
+    document.body.classList.add("film");
+    $("#film").hidden = false;
+    $("#filmVoice").hidden = !canSpeak;
+    showScene(0);
+    $("#filmPause").focus({ preventScroll: true });
+  }
+  const drawFilmBar = () => { const bar = $("#filmBar"), had = bar.contains(document.activeElement); bar.innerHTML = filmList.map((x, k) => `<button type="button" data-film-go="${k}" aria-label="${esc(`${k + 1}: ${x.title}`)}"${k === filmAt ? ' aria-current="true"' : ""} class="${k < filmAt ? "done" : ""}"><i></i></button>`).join(""); if (had) { const b = bar.querySelector("[aria-current]"); if (b) b.focus({ preventScroll: true }); } };
+  const pinScene = (s) => ({ ...s, was: sceneEvidence(s) });
+  // What a scene rests on: its events and how well each is confirmed; null once one is gone.
+  function sceneEvidence(s) {
+    const found = s.eventIds.map((id) => S.data.events.find((e) => e.id === id));
+    return found.every(Boolean) ? found.map((e) => `${e.id}:${e.status}:${e.summary}`).join("|") : null;
+  }
+  // New data while it plays: a scene goes if its evidence was removed, changed or is no longer fit to
+  // use, or its judgment was withdrawn or reworded, the one on screen included (the next takes its
+  // place). The others keep their order and words, and new scenes on events not yet told join the end.
+  function reconcileFilm() {
+    const holds = (s) => s.was !== null && sceneEvidence(s) === s.was && window.GSMStory.holds(S.data, s.told, Date.now()), now = filmList[filmAt];
+    const at = filmList.slice(0, filmAt).filter(holds).length, n = filmList.length, before = filmList;
+    filmList = filmList.filter(holds);
+    if (filmList.length < n) {
+      const told = new Set([...filmList, ...before.slice(0, filmAt)].flatMap((s) => s.eventIds));
+      filmList.push(...S.scenes.filter((s) => !s.eventIds.some((id) => told.has(id))).slice(0, 8 - filmList.length).map(pinScene));
+    }
+    if (filmList[at] !== now) { announce("New data changed that story, so it was skipped"); showScene(at); return; }
+    filmAt = at;
+    if (filmList.length === n && filmList.every((s, k) => s === before[k])) return;
+    if (!filmPaused) filmLeft = Math.max(2500, filmLeft - (performance.now() - filmFrom));
+    drawFilmBar();
+    runFilm();
+  }
+  function showScene(i) {
+    if (i >= filmList.length) { endFilm(); return; }
+    filmAt = Math.max(0, i);
+    const s = filmList[filmAt], cited = s.eventIds.map((id) => S.data.events.find((e) => e.id === id)).filter(Boolean);
+    S.film = new Set(cited.map((e) => e.id));
+    const text = $("#filmText"), lost = text.contains(document.activeElement);
+    text.innerHTML = `<p class="lede-k">${esc(s.kicker)}</p><h2${s.long ? ' class="long"' : ""}>${esc(s.title)}</h2><p class="film-b">${esc(s.body)}</p><p class="lede-m">${sceneStatus(s)}${sceneTrend(s)}</p>
+      <ul class="film-ev">${cited.map((e) => `<li><button type="button" data-film-ev="${esc(e.id)}">${eventIcon(e)}<span>${esc(e.summary)}</span><time>${esc(agoShort(e._t))}</time></button></li>`).join("")}</ul>${cited.length > 2 ? `<button type="button" class="film-all${cited.length > 3 ? "" : " phone"}" data-film-all>Show all ${cited.length} events</button>` : ""}`;
+    text.classList.remove("in"); void text.offsetWidth; text.classList.add("in");
+    if (lost) $("#filmPause").focus({ preventScroll: true });  // the button in use went with the old scene
+    drawFilmBar();
+    const alt = clamp(s.altitude || 0.9, 0.45, 1.6) + (isMobile() ? 0.7 : 0), ms = reduceMotion ? 0 : Math.max(1600, flyMs(s.lat, s.lon, alt) * 1.5);
+    world.pointOfView({ lat: s.lat - (isMobile() ? alt * 9 : alt * 5), lng: s.lon - (isMobile() ? 0 : alt * 9), altitude: alt }, ms);
+    clearTimeout(filmDrift);
+    // on arrival a ring spreads from each cited event, then the camera eases in until the next scene
+    filmDrift = setTimeout(() => {
+      if (!S.film) return;
+      cited.slice(0, 6).forEach((e, k) => setTimeout(() => { if (S.film && S.film.has(e.id)) landRing(e, 3.5); }, k * 260));
+      if (!filmPaused && !reduceMotion) { const p = world.pointOfView(); world.pointOfView({ ...p, altitude: p.altitude * 0.86 }, FILM_MS); }
+    }, ms + 60);
+    filmLeft = FILM_MS + ms;
+    renderSoon();
+    runFilm();
+  }
+  function runFilm() {
+    clearTimeout(filmTimer);
+    if (!S.film) return;
+    if (canSpeak) speechSynthesis.cancel();
+    const bar = $("#filmBar [aria-current] i");
+    $("#filmPause").textContent = filmPaused ? "Play" : "Pause";
+    document.body.classList.toggle("film-paused", filmPaused);
+    if (bar) { bar.style.animation = "none"; void bar.offsetWidth; bar.style.animation = filmPaused ? "none" : `film-fill ${filmLeft}ms linear both`; }
+    if (filmPaused) return;
+    filmFrom = performance.now();
+    const at = filmAt, next = () => { if (S.film && !filmPaused && filmAt === at) showScene(at + 1); };
+    if (filmVoice && canSpeak) {
+      const s = filmList[at], u = new SpeechSynthesisUtterance(`${s.kicker}. ${s.title}. ${s.body}`);
+      let read = false, waited = false;
+      u.lang = "en-US"; u.rate = 0.96;
+      u.onend = () => { read = true; if (waited) next(); };
+      u.onerror = u.onend;
+      speechSynthesis.speak(u);
+      filmTimer = setTimeout(() => { waited = true; if (read) next(); else filmTimer = setTimeout(next, 30000); }, filmLeft);
+    } else filmTimer = setTimeout(next, filmLeft);
+  }
+  function pauseFilm() {
+    if (!filmPaused) filmLeft = Math.max(2500, filmLeft - (performance.now() - filmFrom));
+    filmPaused = !filmPaused;
+    runFilm();
+  }
+  function endFilm(openId) {
+    clearTimeout(filmTimer); clearTimeout(filmDrift);
+    if (canSpeak) speechSynthesis.cancel();
+    S.film = null;
+    document.body.classList.remove("film", "film-paused");
+    $("#film").hidden = true;
+    if (listWasOpen) setDrawer("list", true);
+    if (openId && S.data.events.some((e) => e.id === openId)) select(openId, true);
+    else { if (filmCam) world.pointOfView(filmCam, reduceMotion ? 0 : 1800); renderSoon(); $("#navBrief").focus({ preventScroll: true }); }
+    layout();
+  }
+  function filmKey(ev) {
+    if (ev.key === "Escape") endFilm();
+    else if (ev.key === "ArrowRight") showScene(filmAt + 1);
+    else if (ev.key === "ArrowLeft") showScene(filmAt - 1);
+    else if (ev.key === " " && !(ev.target.closest && ev.target.closest("button"))) { ev.preventDefault(); pauseFilm(); }
+  }
+  function wireOrbit() {
+    const toggle = (c) => () => setDrawer(c, !document.body.classList.contains(`show-${c}`));
+    $("#listBtn").addEventListener("click", toggle("list"));
+    $("#layersBtn").addEventListener("click", toggle("layers"));
+    $("#searchBtn").addEventListener("click", () => { setDrawer("list", true); $("#search").focus(); });
+    document.querySelectorAll("[data-drawer-close]").forEach((b) => b.addEventListener("click", () => setDrawer(b.dataset.drawerClose, false)));
+    $("#navBrief").addEventListener("click", startFilm);
+    wireBox();
+    $("#filmPause").addEventListener("click", pauseFilm);
+    $("#filmEnd").addEventListener("click", () => endFilm());
+    $("#filmVoice").addEventListener("click", (ev) => { filmVoice = !filmVoice; ev.currentTarget.setAttribute("aria-pressed", String(filmVoice)); ev.currentTarget.textContent = filmVoice ? "Voice on" : "Voice off"; runFilm(); });
+    $("#film").addEventListener("click", (ev) => {
+      const go = ev.target.closest("[data-film-go]"), e = ev.target.closest("[data-film-ev]");
+      if (ev.target.closest("[data-film-all]")) {  // time to read them: the Briefing waits
+        if (!filmPaused) pauseFilm();
+        const list = $("#filmText .film-ev");
+        list.classList.add("all"); ev.target.closest("[data-film-all]").remove();
+        const next = list.querySelectorAll("button")[isMobile() ? 2 : 3]; if (next) next.focus();
+      } else if (go) showScene(Number(go.dataset.filmGo)); else if (e) endFilm(e.dataset.filmEv);
+    });
+  }
+
+  // ------------------------------------------------------------------ replay
+  // The last 7 days played back: the map, list, counts and night shading as of a moment, moving
+  // forward. An event shows at the time it happened (`time`), as we know it now, so later
+  // corroboration is included; the bar says so. Carriers are left out and the needles hidden,
+  // because their past readings aren't in the data, and so is the shaded territory.
+  const REPLAY_MS = 450;
+  const replayStep = () => ({ 6: 1, 24: 2, 72: 4 }[S.windowH] || 2) * HOUR;
+  const replaySpan = () => [Date.now() - (7 * 24 - S.windowH) * HOUR, Date.now()];
+  let replayTimer = 0;
+  function showReplay() {
+    const on = !!S.asOf, bar = $("#replayBar");
+    document.body.classList.toggle("replaying", on);
+    bar.hidden = !on;
+    $("#replayBtn").setAttribute("aria-pressed", String(on));
+    if (!on) return;
+    const [from, to] = replaySpan(), range = $("#replayRange");
+    range.min = "0"; range.max = String(Math.round((to - from) / HOUR)); range.value = String(Math.round((S.asOf - from) / HOUR));
+    const when = `${new Date(S.asOf).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "UTC" })} UTC`;
+    $("#replayWhen").textContent = when;
+    range.setAttribute("aria-valuetext", when);
+    $("#replayPlay").textContent = replayTimer ? "Pause" : "Play";
+  }
+  function replayTo(t) {
+    const [from, to] = replaySpan();
+    S.asOf = clamp(Math.floor(t / HOUR) * HOUR, from, to);
+    // an open event closes once the moment moves out of its window; an open route, whose totals change, at once
+    const open = S.selectedId && S.data.events.find((e) => e.id === S.selectedId);
+    if (S.selectedFlow || (open && !passes(open))) closeDetail();
+    moveSun();
+    showReplay();
+    renderSoon();
+  }
+  function pauseReplay() { clearInterval(replayTimer); replayTimer = 0; showReplay(); }
+  function playReplay() {
+    clearInterval(replayTimer);
+    if (S.asOf >= replaySpan()[1] - replayStep()) S.asOf = replaySpan()[0];
+    replayTimer = setInterval(() => {
+      if (document.hidden) return;
+      const next = S.asOf + replayStep();
+      if (next >= replaySpan()[1]) { pauseReplay(); replayTo(replaySpan()[1]); return; }
+      replayTo(next);
+    }, REPLAY_MS);
+    showReplay();
+  }
+  function startReplay(play = true) {
+    if (!S.data) return;
+    if (S.quick === "new") S.quick = "";  // "new" is about now
+    if (S.windowH > 72) setWindow(24);  // a 7-day window has nothing to move through
+    closeFly();
+    if (!$("#detail").hidden) closeDetail();
+    endAlert();
+    alertQ.length = 0;
+    $("#focusToast").hidden = true;
+    replayTo(replaySpan()[0]);
+    if (play && !reduceMotion) playReplay();
+  }
+  function exitReplay() {
+    if (!S.asOf) return;
+    clearInterval(replayTimer);
+    replayTimer = 0;
+    S.asOf = 0;
+    moveSun();
+    showReplay();
+    renderSoon();
+  }
+  function leaveReplayFor(why) { exitReplay(); announce(`${why}, so the replay was closed`); }
+  function wireReplay() {
+    $("#replayBtn").addEventListener("click", () => (S.asOf ? exitReplay() : startReplay()));
+    $("#replayPlay").addEventListener("click", () => (replayTimer ? pauseReplay() : playReplay()));
+    $("#replayExit").addEventListener("click", exitReplay);
+    $("#replayRange").addEventListener("input", (ev) => { const v = Number(ev.target.value); if (replayTimer) pauseReplay(); replayTo(replaySpan()[0] + v * HOUR); });
+  }
+
   // ------------------------------------------------------------------ controls
   function legendChanged() {
     const items = document.querySelectorAll("[data-legend]");
@@ -4075,12 +4644,24 @@
     $("#filtersToggle").setAttribute("aria-expanded", String(open));
   }
 
+  let searchTimer, searchGlobeTimer;
   function wire() {
     setupIdleRotation(controls, $("#rotationBtn"));
     wireTension();
+    wireReplay();
+    wireOrbit();
+    $("#quick").addEventListener("click", (ev) => {
+      const b = ev.target.closest("[data-quick]");
+      if (!b) return;
+      S.quick = b.dataset.quick;
+      $("#feedList").scrollTop = 0;
+      renderSoon();
+    });
+    $("#helpBtn").addEventListener("click", () => $("#help").showModal());
+    $("#help").addEventListener("click", (ev) => { if (ev.target === ev.currentTarget || ev.target.closest("[data-close]")) ev.currentTarget.close(); });
     $("#overviewBtn").addEventListener("click", () => {
       selectRegion("world");
-      world.pointOfView({ lat: 22, lng: 28, altitude: isMobile() ? 4.2 : 2.4 }, reduceMotion ? 0 : 900);
+      world.pointOfView({ lat: 22, lng: 28, altitude: isMobile() ? 4.2 : 1.9 }, reduceMotion ? 0 : 900);
     });
     [ ["#zoomInBtn", 0.72], ["#zoomOutBtn", 1.4] ].forEach(([id, scale]) => {
       $(id).addEventListener("click", () => {
@@ -4088,16 +4669,33 @@
         world.pointOfView({ ...pov, altitude: clamp(pov.altitude * scale, 0.12, 5.4) }, reduceMotion ? 0 : 300);
       });
     });
+    // drag along the week to move through it; a plain click picks the window, as before
+    let scrub = null;
+    const pulse = $("#pulse"), hourAt = (ev) => { const b = pulse.firstElementChild.getBoundingClientRect(); return Date.now() - (1 - clamp((ev.clientX - b.left) / b.width, 0, 1)) * PULSE_H * HOUR; };
+    pulse.addEventListener("pointerdown", (ev) => { scrub = { x: ev.clientX, on: false }; pulse.setPointerCapture(ev.pointerId); });
+    pulse.addEventListener("pointermove", (ev) => {
+      if (!scrub || (!scrub.on && Math.abs(ev.clientX - scrub.x) < 5) || !S.data) return;
+      if (!scrub.on) { scrub.on = true; if (!S.asOf) startReplay(false); else pauseReplay(); }
+      replayTo(hourAt(ev));
+    });
+    const scrubEnd = () => { const was = scrub && scrub.on; scrub = null; if (was) { S.scrubbed = true; setTimeout(() => { S.scrubbed = false; }, 0); } };
+    pulse.addEventListener("pointerup", scrubEnd);
+    pulse.addEventListener("pointercancel", scrubEnd);
     $("#pulse").addEventListener("click", (ev) => {
+      if (S.scrubbed) return;
       const box = ev.currentTarget.getBoundingClientRect();
       const hoursAgo = (1 - clamp((ev.clientX - box.left) / box.width, 0, 1)) * PULSE_H;
+      if (S.asOf) { pauseReplay(); replayTo(Date.now() - hoursAgo * HOUR); return; }
       const pick = WINDOWS.find(([, h]) => h >= hoursAgo) || WINDOWS[WINDOWS.length - 1];
       setWindow(pick[1]);
       renderSoon();
     });
     $("#windowSeg").addEventListener("click", (ev) => {
       const b = ev.target.closest("[data-window]");
-      if (b) { setWindow(Number(b.dataset.window)); renderSoon(); }
+      if (!b) return;
+      if (S.asOf && Number(b.dataset.window) > 72) exitReplay();
+      setWindow(Number(b.dataset.window));
+      if (S.asOf) replayTo(S.asOf); else renderSoon();
     });
     $("#filters").addEventListener("change", (ev) => {
       const t = ev.target;
@@ -4151,6 +4749,8 @@
       }
     }, true);
     $("#feedList").addEventListener("click", (ev) => {
+      const jump = ev.target.closest("[data-jump]");
+      if (jump) { jumpTo(jump.dataset.jump, jump.dataset.jumpId); return; }
       if (ev.target.closest("[data-more]")) { S.feedLimit += FEED_PAGE; render(); return; }
       const brief = ev.target.closest("[data-brief]");
       if (brief) { openBrief(brief.dataset.brief ? { iso: brief.dataset.brief } : { world: true }); return; }
@@ -4161,23 +4761,28 @@
       if (t) selectRegion(t.id);
     });
     const sortBtn = $("#sortToggle");
-    const showSort = () => sortBtn.setAttribute("aria-pressed", String(S.feedSort === "important"));
-    try { if (localStorage.getItem("gsm_feedSort") === "important") S.feedSort = "important"; } catch (_) { /* storage blocked */ }
+    const showSort = () => { sortBtn.textContent = S.feedSort === "important" ? "Latest first" : "Serious first"; };
+    try { if (localStorage.getItem("gsm_sort") === "latest") S.feedSort = "latest"; } catch (_) { /* storage blocked */ }
     showSort();
     sortBtn.addEventListener("click", () => {
       S.feedSort = S.feedSort === "important" ? "latest" : "important";
-      try { localStorage.setItem("gsm_feedSort", S.feedSort); } catch (_) { /* storage blocked */ }
+      try { localStorage.setItem("gsm_sort", S.feedSort); } catch (_) { /* storage blocked */ }
       showSort();
       $("#feedList").scrollTop = 0;
       renderSoon();
     });
-    let searchTimer, searchGlobeTimer;
     $("#search").addEventListener("focus", () => { if (isMobile()) setSheet(2); });
     $("#search").addEventListener("input", (ev) => {
       clearTimeout(searchTimer);
       clearTimeout(searchGlobeTimer);
       searchTimer = setTimeout(() => { S.query = ev.target.value; renderListsSoon(); }, 120);
       searchGlobeTimer = setTimeout(renderSoon, 450);
+    });
+    // Enter goes to the first place the search names
+    $("#search").addEventListener("keydown", (ev) => {
+      if (ev.key !== "Enter") return;
+      const j = jumpTargets(ev.target.value)[0];
+      if (j) { ev.preventDefault(); jumpTo(j.kind, j.id); }
     });
     $("#filtersToggle").addEventListener("click", () => toggleFilters());
     document.addEventListener("pointerdown", (ev) => {
@@ -4188,15 +4793,28 @@
     wireSheet();
     document.addEventListener("keydown", (ev) => {
       const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement && document.activeElement.tagName);
+      if (S.film) { filmKey(ev); return; }
+      if ($("#help").open) return;  // the browser closes it on Escape
+      if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") { ev.preventDefault(); if (!$("#detail").hidden) closeDetail(); setDrawer("list", true); $("#search").focus(); return; }
       if (ev.key === "Escape") {
         closeFly();
         if (!$("#detail").hidden) closeDetail();
+        else if (tour) finishTour();
         else if ($("#filters").classList.contains("open")) toggleFilters(false);
+        else if (S.asOf) exitReplay();
+        else if (listOpen()) closeList();
+        else if (document.body.classList.contains("show-layers")) setDrawer("layers", false);
         else if (S.country) leaveCountry();
         else if (selectedRegion()) selectRegion("world");
       }
-      if (typing) return;
-      if (ev.key === "/") { ev.preventDefault(); if (!$("#detail").hidden) closeDetail(); $("#search").focus(); }
+      if (typing || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+      const step = { j: 1, k: -1, ArrowRight: 1, ArrowLeft: -1 }[ev.key];
+      if (step && !S.asOf && !(ev.target.closest && ev.target.closest("[role=group], input"))) { if (tour) stepTour(step); else if (!$("#detail").hidden || ev.key.length === 1) stepEvent(step); }
+      if (ev.key === "b") startFilm();
+      if (ev.key === "e") { if (listOpen()) closeList(); else setDrawer("list", true); }
+      if (ev.key === "r") $("#replayBtn").click();
+      if (ev.key === "?") $("#help").showModal();
+      if (ev.key === "/") { ev.preventDefault(); if (!$("#detail").hidden) closeDetail(); setDrawer("list", true); $("#search").focus(); }
       if ((ev.key === "h" || ev.key === "H") && !isMobile()) setPanelsHidden(!document.body.classList.contains("panels-hidden"));
     });
   }
@@ -4210,7 +4828,7 @@
     buildStaticControls();
     renderTheaters();
     wire();
-    if (isMobile()) setSheet(1, true);
+    if (isMobile()) setSheet(0, true);
     layout();
     load();
   } catch (err) {
@@ -4228,6 +4846,6 @@
   }
   setInterval(() => {
     updateFreshness();
-    document.querySelectorAll("#feedList time").forEach((t) => { t.textContent = agoShort(Date.parse(t.dateTime)); });
+    if (!S.asOf) document.querySelectorAll("#feedList time").forEach((t) => { t.textContent = agoShort(Date.parse(t.dateTime)); });
   }, 30e3);
 })();

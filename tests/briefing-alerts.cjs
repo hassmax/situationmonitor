@@ -10,7 +10,7 @@ const section = (from, to) => code.slice(code.indexOf(from), code.indexOf(to, co
 const constant = name => code.match(new RegExp('^  const ' + name + ' = .*$', 'm'))[0];
 
 let shown = [];
-const context = { reduceMotion: true, setTimeout, clearTimeout, HOUR: 3600e3,
+const context = { S: { film: null }, reduceMotion: true, setTimeout, clearTimeout, HOUR: 3600e3,
   catOf: e => [e.cat || 'strike'], km: (a, b, c, d) => Math.hypot(a - c, b - d) * 111 };
 vm.createContext(context);
 vm.runInContext([
@@ -27,6 +27,10 @@ assert.deepEqual(shown, ['b'], 'the most severe shows first');
 assert.deepEqual([...api.alertQ].map(e => e.id), ['c', 'd'], 'then the newest, capped at ALERT_MAX');
 api.queueAlerts([ev('b', 3, 1), ev('c', 2, 5), ev('e', 2, 9)]);
 assert.deepEqual([...api.alertQ].map(e => e.id), ['c', 'd', 'e'], 'an event already shown or waiting is not queued again');
+context.S.film = new Set();
+api.queueAlerts([ev('f', 3, 10)]);
+assert.deepEqual([...api.alertQ].map(e => e.id), ['c', 'd', 'e'], 'nothing breaks in over the Briefing');
+context.S.film = null;
 
 // cities: a region's own, or in Worldwide those of countries with events (tests/world-cities.cjs)
 const render = section('  function renderGlobe(', '    // wave target dots');

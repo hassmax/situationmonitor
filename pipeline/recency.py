@@ -42,6 +42,7 @@ from urllib.parse import quote_plus
 
 import feedparser
 
+import datecheck
 import extract
 from common import clean_text, iso, log, parse_time
 from sources.rss import _entry_time
@@ -166,9 +167,29 @@ def held(e: dict) -> bool:
     (gate._earlier)."""
     cov = e.get("coverage") or {}
     dated = e.get("dated") or {}
-    undated = int(dated.get("tries", 0)) >= UNDATED_TRIES and not dated.get("published")
-    current = int(cov.get("current") or 0)
     groups = {r.get("group") or r.get("source") for r in e.get("reports", [])}
+    # Also recognize newly supported month names in saved URLs after retries ran out.
+    missing = not datecheck.has_date(e)
+    address = datecheck.url_date(dated.get("url") or "")[0] if missing else None
+    if address:
+        listed = parse_time(e.get("time"))
+        if listed and listed - address > timedelta(days=datecheck.OLD_DAYS) and len(groups) == 1 and not e.get("alert"):
+            return True
+        missing = False
+    undated = int(dated.get("tries", 0)) >= UNDATED_TRIES and missing
+    current = int(cov.get("current") or 0)
+    # A paginated feed is not an article. Empty searches do not establish freshness.
+    # Evaluate stored URLs too, including events already checked by the gate.
+    if (not e.get("alert") and len(groups) == 1 and datecheck.archive_page(dated.get("url"))
+            and all(r.get("platform") == "rss" for r in e["reports"])):
+        return True
+    # Even minor Google News items can be years old. Avoid holding routine local
+    # coverage with an article date, an independent current headline or no check yet.
+    if (missing and dated.get("tries") and not current and int(cov.get("older") or 0) >= HOLD_MIN_OLDER
+            and len(groups) == 1 and not e.get("alert")
+            and all(r.get("platform") == "rss" and "via Google News" in (r.get("source") or "")
+                    for r in e["reports"])):
+        return True
     # An incident like one already on the map days before (gate.EARLIER_DAYS), giving the same death
     # or injury count, from one outlet whose page and address gave no date: Khmer Times relisted the
     # 17 October Riyadh airport strike (13 dead) on 25 October, dated by its listing, with one
@@ -274,3 +295,37 @@ def check(events: list[dict], new_ids: set[str], session, ask, state: dict, sett
                 "match_date": day(older[m]), "at": iso(now), "version": CHECK_VERSION, "event": e})
     state["dropped_as_old"] = state.get("dropped_as_old", [])[-100:]
     return [e for e in events if e["id"] not in drop]
+
+
+def doubtful_ids(events: list[dict]) -> set[str]:
+    """Check other attached reports for current coverage missed by headline search.
+
+    A report about a large salvo can be filed under a local incident in the same
+    campaign. Match report-level facts only. Do not merge or raise confidence.
+    """
+    doubtful = {e["id"] for e in events if held(e)}
+    if not doubtful:
+        return doubtful
+    salvos = {}
+    for e in events:
+        if e.get("alert") or datecheck.archive_page((e.get("dated") or {}).get("url")):
+            continue
+        for r in e.get("reports", []):
+            incident = r.get("incident") or {}
+            n = r.get("launched")
+            # Small counts recur regularly. Require the figure in both original headlines.
+            if (r.get("platform") != "rss" or not isinstance(n, int) or n < 10
+                    or str(n) not in re.findall(r"\b\d+\b", r.get("title") or "")):
+                continue
+            key = (incident.get("country"), incident.get("attacker"), incident.get("type"), n)
+            when = parse_time(r.get("time"))
+            if all(key) and when and r.get("group") and r.get("source"):
+                salvos.setdefault(key, []).append((e["id"], when, r["group"], _outlet(r["source"])))
+    suspects = doubtful.copy()
+    for matches in salvos.values():
+        for ident, when, group, source in matches:
+            if ident in doubtful and any(other not in suspects and other_group != group and outlet != source
+                                         and abs(t - when) <= timedelta(hours=24)
+                                         for other, t, other_group, outlet in matches):
+                doubtful.discard(ident)
+    return doubtful

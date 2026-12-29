@@ -7,7 +7,7 @@ function layoutRate({phone=false, moving=false, rotating=false}) {
   let now=0, id=0, calls=0;
   const tasks=new Map();
   const schedule=(fn, delay)=>{tasks.set(++id,{at:now+delay,fn});return id;};
-  const ctx={PHONE:phone,moving,controls:{autoRotate:rotating},performance:{now:()=>now},setTimeout:schedule,requestAnimationFrame:fn=>schedule(fn,16),declutter:()=>calls++};
+  const ctx={PHONE:phone,moving,controls:{autoRotate:rotating},performance:{now:()=>now},setTimeout:schedule,requestAnimationFrame:fn=>schedule(fn,16),far: false, spacePillarNames() {}, declutter:()=>calls++};
   vm.createContext(ctx);
   vm.runInContext(section('  let declutterQueued', '  function setOffset'),ctx);
   for (now=0;now<=5000;now++) {

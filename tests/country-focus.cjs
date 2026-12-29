@@ -24,7 +24,7 @@ const context = { S, DAY: 86400000, HOUR: 3600000, reduceMotion: false, Date,
   landShapes: [{ id: '634', geometry: { coordinates: [square(50.7, 24.5, 1.5)] } }, { id: '364', geometry: { coordinates: [square(44, 25, 19)] } }],
   countryName: c => ({ QA: 'Qatar', IR: 'Iran', UA: 'Ukraine' }[c] || c),
   esc: s => String(s ?? ''), world: { pointOfView: (value, duration) => { camera = { value, duration }; } },
-  isMobile: () => false, flyMs: () => 1000, render: () => { renders++; }, closeDetail: () => { closed++; S.brief = null; },
+  endTour: () => {}, isMobile: () => false, flyMs: () => 1000, render: () => { renders++; }, closeDetail: () => { closed++; S.brief = null; },
   legendKey: e => e.type, matches: () => true };
 vm.createContext(context);
 vm.runInContext([

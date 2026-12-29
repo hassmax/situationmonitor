@@ -28,8 +28,9 @@ from __future__ import annotations
 
 import os
 import time
+from datetime import timedelta
 
-from common import log
+from common import log, parse_time
 
 DEFAULTS = [
     # Cerebras' free limits are 30,000 tokens a minute and 1,000,000 a day; the caps leave a margin.
@@ -55,6 +56,7 @@ ROUTES = {
     "frontline_social": {"cerebras": 70_000},
 }
 MAX_WAIT = 25          # seconds a call may wait for the minute's token limit before going to Gemini
+BILLING_WAIT = timedelta(hours=1)
 COOL_DOWN = 60         # seconds a provider is left alone after a rate-limit refusal
 TYPICAL_CALL = 8000    # tokens assumed for a purpose's call before any has been measured
 
@@ -95,6 +97,14 @@ def record(state: dict, name: str, now, purpose: str, tokens: int) -> None:
 
 
 def available(p: dict, state: dict, now, env=os.environ) -> bool:
+    # A billing refusal applies to every route, even across the UTC daily reset in _rec.
+    retry = parse_time(state.get("provider_billing_retry", {}).get(p["name"]))
+    if retry and now < retry:
+        return False
+    return _within_limits(p, state, now, env)
+
+
+def _within_limits(p: dict, state: dict, now, env) -> bool:
     return (bool((env.get(p.get("key") or "") or "").strip()) and _count(state, p["name"], now) < int(p.get("daily_max", 40))
             and not _rec(state, p["name"], now).get("full") and _cool.get(p["name"], 0) <= _clock()
             and (not p.get("daily_tokens") or _rec(state, p["name"], now)["tokens"] < int(p["daily_tokens"])))
@@ -217,9 +227,13 @@ def ask_json(p: dict, system_prompt: str, user_text: str, state: dict, now, max_
         return None, None
     sent = extract._estimate_tokens(system_prompt) + extract._estimate_tokens(user_text)
     need = sent + max_tokens  # Cerebras counts the answer allowance against the minute's limit
+    probing = False
     for model in p.get("models") or []:
         for json_mode in (True, False):
-            if not available(p, state, now, env):
+            # Only this probe can finish its format/model retries during the pause.
+            # Daily quotas and minute pacing still apply on every attempt.
+            check = _within_limits if probing else available
+            if not check(p, state, now, env):
                 return None, None
             if not _pace(p, need, max_wait):
                 log(f"[providers] {p['name']}: the minute's token limit is reached; {purpose} goes to Gemini")
@@ -230,6 +244,14 @@ def ask_json(p: dict, system_prompt: str, user_text: str, state: dict, now, max_
                 body["response_format"] = {"type": "json_object"}
             if effort:
                 body["reasoning_effort"] = effort
+            # The first normal request after the pause is the probe. Reserve the next
+            # hour before sending so a failed probe cannot start a round of retries.
+            billing = state.get("provider_billing_retry", {})
+            if not probing and p["name"] in billing:
+                if not available(p, state, now, env):  # another request took the probe while pacing
+                    return None, None
+                probing = True
+                billing[p["name"]] = (now + BILLING_WAIT).isoformat()
             _count(state, p["name"], now, 1)
             try:
                 r = extract._post(p["url"], body, token)
@@ -237,6 +259,14 @@ def ask_json(p: dict, system_prompt: str, user_text: str, state: dict, now, max_
                 _count(state, p["name"], now, -1)
                 log(f"[providers] {p['name']} {model}: {exc}")
                 return None, None
+            if r.status_code == 402:
+                _count(state, p["name"], now, -1)
+                retry = (now + BILLING_WAIT).isoformat()
+                state.setdefault("provider_billing_retry", {})[p["name"]] = retry
+                log(f"[providers] {p['name']}: HTTP 402, billing refused. Next attempt at or after {retry}")
+                return None, None
+            if 200 <= r.status_code < 300:
+                billing.pop(p["name"], None)
             if r.status_code in (401, 403):
                 log(f"[providers] {p['name']}: the key was refused ({r.status_code}); check the {p.get('key')} secret")
                 return None, None
