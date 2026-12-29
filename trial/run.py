@@ -1,5 +1,5 @@
 """One trial of two prompt changes on real reports (the owner approved it, 2026-12-28):
-  - `earlier`: new articles about old events are dropped;
+  - `older`: new articles about old events are dropped;
   - severity 4: the rare events that start or change a conflict, with plans and statements at 2 at most.
 
 Run by .github/workflows/trial.yml on this branch only. It reads the saved events, never writes them,
@@ -21,8 +21,8 @@ from common import http_session, now, parse_time, short_hash  # noqa: E402
 from sources import rss  # noqa: E402
 
 MAX_CALLS = 11  # smaller batches: in the first trial a 40-item answer came back broken
-TOP = 70      # most serious events of the past week
-FRESH = 100   # newest headlines
+TOP = 40      # most serious events of the past week
+FRESH = 45   # newest headlines
 
 
 def item(tag, source, url, text, time):
@@ -55,6 +55,16 @@ RECENT = ["Israeli strike kills four in Khan Younis overnight, hospital says",
           "Gunmen kill 12 in Borgu village on Sunday, where 2,000 have died in three years",
           "Protesters clash with police in Tel Aviv after army's admission over hostage Tamir Nimrodi; Israel strikes Hamas commander in Rafah"]
 
+LOST = [("ClashReport", "2026-12-23T22:45:00Z", "Nepal Demands Answers After Israeli Strike Kills Four UN Troops"),
+        ("Daily Trust", "2026-12-24T05:46:00Z", "South Sudan: Cattle-raid clashes kill 115, say officials"),
+        ("UNITED24 Media", "2026-12-23T09:01:00Z", "Russia Claims It Intercepted 852 Ukrainian Drones Overnight, With Hundreds Heading Toward Moscow"),
+        ("RBC-Ukraine", "2026-12-23T07:40:00Z", "Russia and occupied Crimea face massive drone attack, Moscow claims nearly 900 targets"),
+        ("Russian Ministry of Defence (official)", "2026-12-26T14:32:00Z", "The Russian MoD claimed drone strikes hit a Lutsk substation, a Cherkasy enterprise, and a dry cargo ship in the Black Sea."),
+        ("TVC News", "2026-12-26T01:35:00Z", "Israel Plans Prolonged Military Campaigns Across Four Fronts, Sets 18-Month Target For Hamas"),
+        ("Russian Ministry of Defence (official)", "2026-12-27T05:48:00Z", "Russian MoD claims drone strikes hit Ukrainian military-industrial enterprises and a substation in Ternopil"),
+        ("Arab News", "2026-12-29T18:48:00Z", "Satellite images show destruction after RSF offensive in eastern Sudan: AFP analysis"),
+        ("RFI Afrique", "2026-12-29T18:04:00Z", "Cameroun: douze militaires tués dans une attaque du groupe Iswap dans le nord du pays")]
+
 
 def cases(events, t0, texts):
     notes = {c["id"]: c.get("note", "") for c in yaml.safe_load((ROOT / "pipeline/config/corrections.yaml").read_text())["corrections"]}
@@ -68,7 +78,11 @@ def cases(events, t0, texts):
     top = list({e["id"]: e for e in cuba[:12] + week}.values())[:TOP]
     recent = [{**item("recent", "Made up for the trial", f"https://example.invalid/{n}", text, t0.strftime("%Y-%m-%dT%H:%M:%SZ")),
                "origin": "headline"} for n, text in enumerate(RECENT)]
-    return old + recent + [control(e) for e in cuba[:4]] + [from_event("top", e, texts) for e in top]
+    # real news the third trial wrongly called old: must be kept
+    lost = [{**item("lost", src, f"https://example.invalid/lost{n}", text, when), "origin": "headline"} for n, (src, when, text) in enumerate(LOST)]
+    first = {**item("control", "Reuters", "https://example.invalid/cuba", "The United States launched a military attack on Cuba.",
+                    min((e["time"] for e in cuba), default=t0.strftime("%Y-%m-%dT%H:%M:%SZ"))), "origin": "summary"}
+    return old + recent + lost + [first] + [control(e) for e in cuba[:4]] + [from_event("top", e, texts) for e in top]
 
 
 def main(events_path):
@@ -103,16 +117,16 @@ def main(events_path):
 
     def answer(i):
         return "; ".join(f"severity {r['severity']} {r['type']} ({cell(r['summary'])})" if r else
-                         f"{why(o)} ({cell(o.get('summary'))})" if o.get("relevant") else "irrelevant" for o, r in seen[i["id"]])
+                         f"{why(o, i)} [{cell(o.get('older'))}] ({cell(o.get('summary'))})" if o.get("relevant") else "irrelevant" for o, r in seen[i["id"]])
 
-    def why(o):
-        return "irrelevant" if not o.get("relevant") else "earlier" if str(o.get("earlier")).lower() == "true" else "invalid"
+    def why(o, i):
+        return "irrelevant" if not o.get("relevant") else "earlier" if extract.about_older(o, i) else "invalid"
 
     def fate(i):  # kept: at least one event would reach the map
-        whys = [why(o) for o, r in seen[i["id"]] if not r]
+        whys = [why(o, i) for o, r in seen[i["id"]] if not r]
         return "kept" if any(r for _, r in seen[i["id"]]) else next(w for w in ("earlier", "invalid", "irrelevant") if w in whys)
 
-    of = {t: [i for i in read if i["tag"] == t] for t in ("old", "recent", "control", "top", "fresh")}
+    of = {t: [i for i in read if i["tag"] == t] for t in ("old", "recent", "lost", "control", "top", "fresh")}
     fates = {t: {f: sum(fate(i) == f for i in of[t]) for f in ("kept", "earlier", "irrelevant", "invalid")} for t in of}
     sev = {t: {n: sum(1 for i in of[t] for _, r in seen[i["id"]] if r and r["severity"] == n)
                for n in (1, 2, 3, 4)} for t in of}
@@ -123,13 +137,14 @@ def main(events_path):
     out = [f"# Trial results, {t0:%Y-%m-%d %H:%M} UTC", "",
            f"Model: {(state.get('llm_model') or {}).get('model')}. Gemini calls: {calls}. Others: {providers.summary(state, t0) or 'none'}. Read {len(read)} of {len(queue)} items; {len(left)} unread.", "",
            line("Articles about old events, by the audit", "old"), line("Made-up news of today that mentions old events (keep)", "recent"),
+           line("Real news the third trial wrongly dropped (keep)", "lost"),
            line("The US attack on Cuba as the map words it", "control"),
            line("The week's most serious events, all severity 3 before", "top"), line("Fresh headlines", "fresh"), ""]
     soft = [(i, r) for i in read for _, r in seen[i["id"]] if r and r["severity"] >= 3
             and r["type"] in ("deployment", "diplomacy", "legal", "arms_transfer", "production", "weapons_test")]
     out += [f"## Rated 3 or 4 though not an attack ({len(soft)}): check for plans and statements", ""]
     out += [f"- {r['severity']} {r['type']}: {cell(r['summary'])} ({i['tag']})" for i, r in soft] + [""]
-    for tag, title in (("old", "Should be dropped"), ("recent", "Made up for the trial: should be kept"), ("control", "The US attack on Cuba as the map words it: the first attack should be 4, follow-ups 2 at most"), ("top", "Were severity 3"), ("fresh", "Fresh headlines")):
+    for tag, title in (("old", "Should be dropped"), ("recent", "Made up for the trial: should be kept"), ("lost", "Real news the third trial wrongly dropped: should be kept"), ("control", "The US attack on Cuba as the map words it: the first attack should be 4, follow-ups 2 at most"), ("top", "Were severity 3"), ("fresh", "Fresh headlines")):
         out += [f"## {title}", "", "| Report | Answer |", "|---|---|"]
         out += [f"| [{cell(i['text'].splitlines()[0])}]({i['url']}) ({cell(i['source'])}, {i['time'][:16]}, {i['origin']}) | {answer(i)} |" for i in of[tag]]
         out.append("")

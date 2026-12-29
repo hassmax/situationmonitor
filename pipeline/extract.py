@@ -13,7 +13,7 @@ import math
 import os
 import re
 import time
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urljoin
 
 import requests
@@ -60,7 +60,7 @@ Event types:
 Output: {{"events": [one object per specific incident in each input item, in any order; repeat i for multiple incidents]}}
 Irrelevant item: {{"i": <n>, "relevant": false}}
 Relevant item:
-{{"i": <n>, "relevant": true, "type": "<event type id>", "happened": "<when the event itself happened: YYYY-MM-DD or YYYY-MM-DDTHH:MM in UTC>" or null, "earlier": true or false, "summary": "<max 25 words>", "place": "<most specific place named, English spelling>" or null, "admin1": "<province, oblast, or state>" or null, "country": "<ISO 3166-1 alpha-2>" or null, "lat": <number> or null, "lon": <number> or null, "attacker": "<ISO alpha-2 of the country whose forces carried it out>" or null, "parties": ["<ISO alpha-2 of each country, or UN, EU, NATO, AU, ICC, ICJ, or another body's short name, whose officials take part>"], "origins": [{{"place": "<launch or firing area named in the item>", "lat": <number>, "lon": <number>}}], "launched": <int> or null, "intercepted": <int> or null, "alert": true or false, "transfer": <transfer object, arms_transfer only>, "legal_basis": "<max 12 words>" or null, "theater": "<theater id>", "severity": <1, 2, 3, or 4>, "claim": "report" or "official_claim", "claim_source": "idf" or null, "killed": <int> or null, "injured": <int> or null}}
+{{"i": <n>, "relevant": true, "type": "<event type id>", "happened": "<when the event itself happened: YYYY-MM-DD or YYYY-MM-DDTHH:MM in UTC>" or null, "older": "<date of the past event, or total>" or null, "summary": "<max 25 words>", "place": "<most specific place named, English spelling>" or null, "admin1": "<province, oblast, or state>" or null, "country": "<ISO 3166-1 alpha-2>" or null, "lat": <number> or null, "lon": <number> or null, "attacker": "<ISO alpha-2 of the country whose forces carried it out>" or null, "parties": ["<ISO alpha-2 of each country, or UN, EU, NATO, AU, ICC, ICJ, or another body's short name, whose officials take part>"], "origins": [{{"place": "<launch or firing area named in the item>", "lat": <number>, "lon": <number>}}], "launched": <int> or null, "intercepted": <int> or null, "alert": true or false, "transfer": <transfer object, arms_transfer only>, "legal_basis": "<max 12 words>" or null, "theater": "<theater id>", "severity": <1, 2, 3, or 4>, "claim": "report" or "official_claim", "claim_source": "idf" or null, "killed": <int> or null, "injured": <int> or null}}
 
 Optional key for any item (relevant or not): if the item says where a US Navy aircraft carrier (hull CVN-##) is, or that one departed, arrived, or is heading somewhere, as of the item (not where it was on an earlier deployment the item recalls), add
 "carrier": {{"hull": "CVN-78", "status": "departed" | "underway" | "operating" | "arrived" | "in port", "place": "<where it is now>", "lat": <number>, "lon": <number>, "heading_to": {{"place": "<stated destination>", "lat": <number>, "lon": <number>}} or null}}
@@ -71,7 +71,7 @@ Transfer object: {{"kind": "delivery" | "pledge" | "interdiction", "supplier": "
 Rules:
 - Separate incidents: different targets (an airport and an oil field), renewed attacks on the same site, and separate interception episodes are distinct events even with the same attacker, country, and day. Emit one object for each distinct current incident in an item, repeating its i. Do not turn background references to earlier attacks into new events. Never pool casualties or confidence across incidents.
 - Freshness: a newly published report of a concrete incident within the past 14 days is relevant, including follow-up coverage, investigation findings, updated casualties, attribution, denials, and officials' reactions about that incident. These are reports under the original incident, not new occurrences: keep the incident's type and location, name it clearly in the summary, and use its original date for "happened" when the item gives it. Never invent that date. A distinct new action (sanctions imposed, a deployment, mine-clearing operation, formal meeting or retaliatory strike) is its own event with its own date. Pure background, commentary with no specific incident, and an old article merely republished with a fresh feed date are not relevant. Always fill "happened" when the item states or clearly implies when it happened ("on Tuesday", "overnight", "yesterday"), working from the posted date. When the incident is older than 14 days, keep its date; it will be treated as old.
-- earlier: judged separately for each object you emit, never for the whole item. True when that object's subject took place more than 14 days before the item was posted, even if you can't give the date. When the item gives no date, use what you know only if it describes one identifiable past incident that you are confident took place more than 14 days before the posting (then don't take the posted date for it); a person's name, a long-running war or words like "since the ceasefire" are not enough by themselves. This covers a finding, admission, study, leak, interview, court ruling or charge about one past incident or a finished campaign (for example an army telling a family how a hostage died years ago, or a newspaper revealing help given to rebels in a past offensive). Also true when the item reports nothing but a total counted over a period longer than 14 days ("over 2,000 killed in three years"). False for an incident of the past 14 days, even when the item also gives a running total or recalls older attacks. False for a new action, whatever it responds to: a strike, deployment, new sanctions, an agreement, a vote or talks. A new arrest that stops or reveals a plot is false; charges or a trial over an attack more than 14 days old are true. A fresh strike in a years-old war is false. False when you are unsure; then leave "happened" null if the item doesn't date the incident.
+- older: null for almost every item. Judged separately for each object you emit. Fill it only when that object's subject is an incident or finished campaign that ended more than 14 days before the item was posted, and you know when: give the date it ended, as exactly as you know it ("2023-10", "2023-06-06", "2024"), from the item or from what you know about that one identifiable incident. This covers a finding, admission, study, leak, interview, court ruling or charge about a past incident (an army telling a family how a hostage died years ago; a newspaper revealing help given to rebels in a past offensive). When the item reports nothing but a total counted over a period longer than 14 days ("over 2,000 killed in three years"), give "total". Never guess: if you can't date the past incident, null. Null for an incident of the past 14 days, including one you don't recognize, even when the item also gives a running total or recalls older attacks. Null for an attack reported without a date: assume it is new. Null for a new action, whatever it responds to: a strike, deployment, new sanctions, an agreement, a vote, talks, a plan, or an arrest that stops a plot.
 - Photos and photo captions (a military website's photo gallery, "U.S. Navy photo by …", DVIDS): the event is what the photo shows, when it was taken. Use the date the caption gives for "happened"; if it gives none, the item is not relevant (a photo posted today may be months old).
 - Write the summary yourself in plain, neutral English. Translate non-English items. Do not copy sentences from the item.
 - When the source is a party to the conflict, attribute the claim in the summary (for example "Russian MoD claims...", "IDF says...").
@@ -702,12 +702,43 @@ def _happened(value, item: dict) -> str | None:
     return iso(min(t, posted))
 
 
+_JUST_NOW = re.compile(r"\b(?:overnight|last night|this morning|tonight|breaking)\b", re.I)
+_LONG_COUNT = re.compile(r"\b(?:years?|months?|since)\b", re.I)
+
+
+def about_older(obj: dict, item: dict) -> bool:
+    """Whether the reply shows, with a date, that this report is about an event more than 14 days old.
+
+    A bare yes was not enough: in the trial of 2026-12-29 the model called attacks of that same day
+    old. The date is read as late as it can be ("2024" as 31 December 2024), and anything missing,
+    unreadable or recent keeps the report."""
+    value = str(obj.get("older") or "").strip().lower()
+    text = item.get("text") or ""
+    if not value or _JUST_NOW.search(text):
+        return False
+    if value == "total":
+        return bool(_LONG_COUNT.search(text))
+    m = re.fullmatch(r"(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?", value)
+    posted = parse_time(item.get("time"))
+    if not m or not posted:
+        return False
+    year, month, day = int(m[1]), int(m[2] or 12), int(m[3] or 0)
+    try:
+        if day:
+            end = datetime(year, month, day, tzinfo=timezone.utc) + timedelta(days=1)
+        else:
+            end = datetime(year + month // 12, month % 12 + 1, 1, tzinfo=timezone.utc)
+    except ValueError:
+        return False
+    return year >= 1900 and 1 <= month <= 12 and posted - end > timedelta(days=14)
+
+
 def _clean_record(obj: dict, item: dict) -> dict | None:
     if not obj.get("relevant"):
         return None
     # New articles about old events are left out altogether (the owner, 2026-12-28). A headline
     # rarely gives the date, and without one the event took the article's own time and looked new.
-    if str(obj.get("earlier")).lower() == "true":
+    if about_older(obj, item):
         return None
     summary = str(obj.get("summary") or "").strip()
     if not summary:
