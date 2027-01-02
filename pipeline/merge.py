@@ -867,6 +867,8 @@ def _absorb(match: dict, cand: dict) -> None:
     match["legal_basis"] = match.get("legal_basis") or cand.get("legal_basis")
     if match.get("transfer") and cand.get("transfer"):
         mt, ct_ = match["transfer"], cand["transfer"]
+        if mt.get("tracked") and ct_.get("tracked") and (ct_.get("flights") or 0) > (mt.get("flights") or 0) and cand.get("summary"):
+            match["summary"] = cand["summary"]  # more aircraft joined the tracked group: the words give the new count
         mt["flights"] = _max_or_none(mt.get("flights"), ct_.get("flights"))
         mt["what"] = mt.get("what") or ct_.get("what")
         if ct_.get("tracked"):

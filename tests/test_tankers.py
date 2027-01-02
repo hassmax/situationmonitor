@@ -170,6 +170,7 @@ def test_an_unusual_movement_draws_a_line_per_shared_end_and_grows_without_repea
         cand["item"] = r["item"]
         events = merge.merge(events, [cand])
     assert len(events) == 1 and events[0]["transfer"]["flights"] == 6 and events[0]["transfer"]["tracked"]
+    assert events[0]["summary"].startswith("6 US tankers")
 
 
 def test_a_flight_keeps_one_log_entry_as_its_oldest_positions_age_out():
