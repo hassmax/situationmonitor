@@ -282,7 +282,7 @@ def route_records(state: dict, now: datetime, bases: list[dict], home: list[dict
                 continue
             names = [x["from"]["name"] for x in rows if x["from"]]
             top = max(sorted(set(names)), key=names.count) if names else None
-            origin = next(x["from"] for x in rows if x["from"] and x["from"]["name"] == top) if top and names.count(top) * 2 >= len(rows) else None
+            origin = next(x["from"] for x in rows if x["from"] and x["from"]["name"] == top) if top and names.count(top) >= 2 and names.count(top) * 2 > len(rows) else None
             if "from" in before:
                 origin = before["from"]  # a line keeps its start: a new one would be a second line for the same aircraft
             if kind == "gulf" and not origin:

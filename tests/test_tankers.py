@@ -179,6 +179,15 @@ def test_an_unusual_movement_draws_a_line_per_shared_end_and_grows_without_repea
     assert "crossed from the United States, 6 of them seen leaving McConnell Air Force Base, and" in grown["summary"]
 
 
+def test_one_aircraft_seen_leaving_a_base_does_not_name_the_start_for_the_group():
+    s = state(normal=0)
+    fly(s, 1, (20, *MCCONNELL, 3000), (10, *RAMSTEIN, 2000))
+    fly(s, 2, (20, 40.0, -80.0, 33000), (10, *RAMSTEIN, 2000))
+    for i in range(3, 6):
+        fly(s, i, (20, 40.0, -80.0, 33000), (8, 42.6, 24.0, 33000))
+    assert {r["place"]: r["transfer"]["from"] for r in routes(s)} == {"Ramstein Air Base": None, "Last seen over Bulgaria": None}
+
+
 def test_a_flight_keeps_one_log_entry_as_its_oldest_positions_age_out():
     base = [{"name": "RAF Akrotiri", "country_name": "Cyprus", "lat": 34.59, "lon": 32.988}]
     t0 = NOW.timestamp()
