@@ -2986,7 +2986,7 @@
 
   // The running UTC clock in the header, and world clocks beside it on wide screens (UTC first).
   const CLOCKS = [["UTC", "UTC"], ["Washington", "America/New_York"], ["London", "Europe/London"],
-    ["Moscow", "Europe/Moscow"], ["Tel Aviv", "Asia/Jerusalem"], ["Tehran", "Asia/Tehran"], ["Beijing", "Asia/Shanghai"]];
+    ["Tel Aviv", "Asia/Jerusalem"], ["Moscow", "Europe/Moscow"], ["Tehran", "Asia/Tehran"], ["Beijing", "Asia/Shanghai"]];
   const clockFmt = new Map();
   const zoneTime = (d, zone) => {
     if (zone === "UTC") return d.toISOString().slice(11, 16);

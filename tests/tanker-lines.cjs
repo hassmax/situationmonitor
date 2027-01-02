@@ -1,7 +1,7 @@
 // US tankers get a line on the map only once confirmed (tracked, or reported as tankers by two sources); Tel Aviv's clock.
 const fs = require("fs"), assert = require("assert"), path = require("path");
 const code = fs.readFileSync(path.join(__dirname, "../site/app.js"), "utf8");
-assert(code.includes('["Tel Aviv", "Asia/Jerusalem"]'), "Tel Aviv clock");
+assert(code.includes('["Tel Aviv", "Asia/Jerusalem"], ["Moscow", "Europe/Moscow"]'), "Tel Aviv clock, left of Moscow");
 const src = code.slice(code.indexOf("  const TANKER_RE ="), code.indexOf("  function joinRoutes("));
 const build = (events) => new Function("S", "HOUR", "inScope", "matches", "quickMatch", "tkind", "isMoney", "own", "bestStatus", "km", "countryName",
   `${src}\n${code.slice(code.indexOf("  function joinRoutes("), code.indexOf("  // ------------------------------------------------------------------ carriers", code.indexOf("  function joinRoutes(")))}; return buildSupply();`)(
