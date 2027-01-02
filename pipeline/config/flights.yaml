@@ -9,7 +9,7 @@
 # (rule flight_surge in alerts.yaml), and given to the regional analyst.
 surges:
   - {label: C-17 transports, types: [C17], min: 4, hours: 12}
-  - {label: KC-135 tankers, types: [K35R, K35E], min: 4, hours: 12}
+  - {label: "US tankers (KC-135, KC-46)", types: [K35R, K35E, B762, KC46], min: 4, hours: 12}
 
 bases:
   # United Kingdom and Europe
@@ -31,6 +31,7 @@ bases:
   # Eastern Mediterranean and Middle East
   - {name: Incirlik Air Base, country: TR, country_name: Türkiye, lat: 37.002, lon: 35.426}
   - {name: RAF Akrotiri, country: CY, country_name: Cyprus, lat: 34.590, lon: 32.988}
+  - {name: Ben Gurion Airport, country: IL, country_name: Israel, lat: 32.011, lon: 34.887}
   - {name: Nevatim Air Base, country: IL, country_name: Israel, lat: 31.208, lon: 35.012}
   - {name: Muwaffaq Salti Air Base, country: JO, country_name: Jordan, lat: 31.827, lon: 36.782}
   - {name: Prince Sultan Air Base, country: SA, country_name: Saudi Arabia, lat: 24.063, lon: 47.580}

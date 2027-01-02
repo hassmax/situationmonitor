@@ -2970,7 +2970,7 @@
 
   // The running UTC clock in the header, and world clocks beside it on wide screens (UTC first).
   const CLOCKS = [["UTC", "UTC"], ["Washington", "America/New_York"], ["London", "Europe/London"],
-    ["Moscow", "Europe/Moscow"], ["Tehran", "Asia/Tehran"], ["Beijing", "Asia/Shanghai"]];
+    ["Moscow", "Europe/Moscow"], ["Tel Aviv", "Asia/Jerusalem"], ["Tehran", "Asia/Tehran"], ["Beijing", "Asia/Shanghai"]];
   const clockFmt = new Map();
   const zoneTime = (d, zone) => {
     if (zone === "UTC") return d.toISOString().slice(11, 16);
@@ -3332,6 +3332,28 @@
       <p class="intel-sub">${sub}</p>${body}
       <p class="brief-note">Compiled from this map's own events. Open the reports behind an item before relying on it.</p></section>`;
 
+  // US tanker watch (pipeline/tankers.py): crossings toward Europe and the Middle East against past weeks.
+  // Tracked and reported tankers are separate measures, shown separately.
+  const TANKER_SCOPES = ["world", "mideast", "nato_east"];
+  const tankersUnusual = () => !!S.data.tankers && TANKER_SCOPES.includes(S.region || "world") && ["raised", "massive", "reported"].includes(S.data.tankers.level);
+  function tankerHtml(byId) {
+    const t = S.data && S.data.tankers;
+    if (!t || !TANKER_SCOPES.includes(S.region || "world")) return "";
+    const n = t.counts || {}, usual = t.usual || {}, top = t.highest || {};
+    const row = (k, name) => `<tr><th scope="row">${name}</th><td>${esc(String(n[k] ?? 0))}</td><td>${esc(String(usual[k] ?? "–"))}</td><td>${esc(String(top[k] ?? "–"))}</td></tr>`;
+    const reports = (t.reports || []).filter((r) => byId.has(r.id)).slice(0, 3);
+    const old = Date.now() - Date.parse(t.checked) > 3 * HOUR;
+    return `<h4>US aerial tankers <span class="note">last 3 days</span></h4>
+      <p class="tk-level tk-${esc(t.level || "none")}">${esc(t.label)}</p>
+      <table class="tk-table"><thead><tr><th scope="col">Tracked aircraft</th><th scope="col">Now</th><th scope="col">Usual</th><th scope="col">Most</th></tr></thead>
+        <tbody>${row("east", "Americas to Europe or Middle East")}${row("west", "Back to the Americas")}${row("gulf", "Into the Middle East")}</tbody></table>
+      ${(t.precedents || []).length ? `<p class="brief-note">For scale, crossings to Europe or the Middle East peaked at ${t.precedents.map((p) => `${esc(String(p.east))} in the 3 days to ${esc(new Date(p.date + "T00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }))}`).join(" and ")}, before the US strikes on Iran.</p>` : ""}
+      ${t.days_missing ? `<p class="brief-note">Tracking data is missing for ${esc(String(t.days_missing))} of the last 3 days, so these counts may be low.</p>` : ""}
+      ${old ? `<p class="brief-note">Tracking last updated ${esc(ago(Date.parse(t.checked)))}.</p>` : ""}
+      ${reports.length ? `<p class="brief-note">Also reported, counted separately:</p><ol class="brief-highlights">${reports.map((r) => devRow(byId.get(r.id))).join("")}</ol>` : ""}
+      <p class="brief-note">Tankers can fly with trackers off, so real numbers may be higher. This shows where they went, not why. Usual and most: the past ${esc(String(t.baseline_windows || 0))} three-day periods. <a href="https://opendatacommons.org/licenses/odbl/1-0/" target="_blank" rel="noopener noreferrer">Flight data: adsb.lol contributors</a>.</p>`;
+  }
+
   // The brief for the world, or the selected region: the analyst's lead judgments, then where it is busiest.
   function worldBriefHtml() {
     const a = (S.data && S.data.analysis) || {};
@@ -3360,6 +3382,7 @@
       `${Number.isFinite(written) ? `Assessment written ${esc(ago(written))}` : "No assessment yet"} · counts for the last 24 hours`,
       `<h4>Bottom line</h4>${lead}
       ${Number.isFinite(written) && Date.now() - written > 3 * HOUR ? '<p class="brief-stale" role="status">This assessment is over 3 hours old.</p>' : ""}
+      ${tankerHtml(byId)}
       <h4>Where it is busiest <span class="note">events, last 24 h · ▲ busier than the week before</span></h4>${hotHtml}
       <p class="brief-note">Click a country here or on the globe for its own brief.</p>
       ${regions.length ? `<details class="brief-disclosure"><summary>Full regional assessment (${regions.reduce((n, r) => n + r.judgments.length, 0)})</summary>${body}</details>` : ""}
@@ -3437,7 +3460,7 @@
     const moving = regions.flatMap((r) => r.judgments || []).filter((j) => j.trend && j.trend !== "steady").length;
     const scope = selectedRegion()?.name || "Worldwide";
     return `<li class="brief-teaser"><button type="button" data-brief><span class="intel-kicker">Intelligence brief</span>
-      <span class="bt-line">${esc(scope)}${searching ? " · all events, not only this search" : `${moving ? ` · ${esc(plural(moving, "development"))} changing` : ""} · where it is busiest`}</span>
+      <span class="bt-line">${esc(scope)}${searching ? " · all events, not only this search" : `${moving ? ` · ${esc(plural(moving, "development"))} changing` : ""}${tankersUnusual() ? " · US tankers" : ""} · where it is busiest`}</span>
       <span class="bt-go" aria-hidden="true">›</span></button></li>`;
   }
 

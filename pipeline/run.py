@@ -34,6 +34,7 @@ import extract  # noqa: E402
 import gate  # noqa: E402
 import fleet  # noqa: E402
 import flights  # noqa: E402
+import tankers  # noqa: E402
 import frontline  # noqa: E402
 import geo  # noqa: E402
 import control  # noqa: E402
@@ -347,8 +348,19 @@ def main() -> int:
                      geo.Geocoder(state["geocache"], session, 30),
                      lambda purpose: extract.room(state, settings, t0, purpose, reserve=reserve),
                      disabled=args.no_llm, session=session, posts=items)
+    # US tanker watch: crossings to Europe and the Middle East against the past weeks (tankers.py, no model)
+    try:
+        tanker_watch = tankers.reading(state, published, t0)
+        if tanker_watch:
+            log(f"[tankers] {tanker_watch['label']}: {tanker_watch['text']} {tanker_watch['report_count']} reports")
+    except Exception as exc:  # noqa: BLE001 - a reading must never stop the update
+        log(f"[tankers] failed: {exc}")
+        tanker_watch = None
     if not args.no_llm:
-        analyst.update(state, published, cfg.theaters, fleet.public(state, t0), flights.for_analyst(state, t0), settings, t0,
+        air = flights.for_analyst(state, t0)
+        air["movements"] = tankers.for_analyst(tanker_watch, flights.MAP_LINK) + air["movements"]
+        air["tanker_watch"] = tanker_watch
+        analyst.update(state, published, cfg.theaters, fleet.public(state, t0), air, settings, t0,
                        extract.ask_json, extract.calls_remaining(state, settings, t0),
                        extract.share_left(state, settings, t0, "analysis"))
     state.pop("brief", None)  # the old "what changed" bullets, replaced by the analyst
@@ -357,7 +369,7 @@ def main() -> int:
 
     # 8. Telegram alerts (skipped unless TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are set)
     alerts.run(state, published, fleet.public(state, t0), cfg.alerts, {t["id"]: t["name"] for t in cfg.theaters},
-               t0, os.environ, flight_alerts=flights.alerts(state, t0))
+               t0, os.environ, flight_alerts=flights.alerts(state, t0) + tankers.alerts(state, tanker_watch, flights.MAP_LINK))
 
     # 9. Housekeeping
     cutoff = int((t0 - timedelta(days=8)).timestamp())
@@ -423,6 +435,7 @@ def main() -> int:
         "events": published,
         "analysis": state.get("analysis"),
         "tension": needles,
+        "tankers": {k: v for k, v in tanker_watch.items() if k != "hexes"} if tanker_watch else None,
         "heat": public_cells(cells),
         "control": control.public(state, control_layers, t0),
         "frontline": frontline.public(state, cfg.frontlines, t0),

@@ -37,6 +37,7 @@ from datetime import datetime, timedelta
 
 import math
 
+import tankers
 from common import UTC, haversine_km, health_fail, health_ok, iso, log, parse_time, short_hash
 
 API = "https://api.adsb.lol/v2/mil"
@@ -132,6 +133,8 @@ def classify(a: dict, hijack: bool = False) -> tuple[str, str, str | None] | Non
     op, op_role = CALLSIGNS.get(_prefix(callsign), (a.get("ownOp"), None))
     if hijack:
         return "emergency", "Transponder set to the hijack code 7500 (often set in error)", op
+    if t == "B762" and tankers.is_us_tanker(a):
+        return "tanker", "KC-46 tanker", op
     role, label = REGISTRATIONS.get((a.get("r") or "").strip()) or ROLES.get(t, (None, None))
     if op_role == "government" and role != "command":
         name = label if role == "government" else TYPE_NAMES.get(t) or a.get("desc") or t or "aircraft"
@@ -171,6 +174,7 @@ def update(state: dict, session, health: dict, now: datetime, bases: list[dict],
     except Exception as exc:  # noqa: BLE001
         log(f"[flights] adsb.lol hijack-code list failed: {exc}")
         hijack = []
+    seen_tankers = tankers.observe(state, mil, stamp)  # every US tanker listed, over the US too (tankers.py)
     kept = 0
     for a, is_hijack in [(a, False) for a in mil] + [(a, True) for a in hijack]:
         hexid, lat, lon = (a.get("hex") or "").lower(), a.get("lat"), a.get("lon")
@@ -206,7 +210,7 @@ def update(state: dict, session, health: dict, now: datetime, bases: list[dict],
     latest = datetime.fromtimestamp(stamp, UTC)
     health[SOURCE_ID] = health_ok(SOURCE_NAME, "adsb", latest, kept, health.get(SOURCE_ID))
     log(f"[flights] {len(mil)} military aircraft listed, {len(hijack)} on the hijack code; {kept} notable kept, "
-        f"{len(st['aircraft'])} tracked; {logged} take-offs and landings at watched bases in the last {LOG_HOURS} h")
+        f"{len(st['aircraft'])} tracked; {logged} take-offs and landings at watched bases in the last {LOG_HOURS} h; {seen_tankers} US tankers")
     return logged
 
 
@@ -280,6 +284,7 @@ def movements(st: dict, now: datetime, bases: list[dict]) -> int:
     for hexid, rec in st["aircraft"].items():
         if rec.get("role") in (None, "emergency"):
             continue
+        # positions age out of the track, so a flight's first one changes: its entry is found by overlap
         flown = _sorties(rec["pts"])
         for n, pts in enumerate(flown):
             nxt = flown[n + 1] if n + 1 < len(flown) else None
@@ -300,7 +305,7 @@ def _log_flight(flog: dict, hexid: str, rec: dict, pts: list, nxt: list | None, 
             arr, pts, rejoined = b, pts + [nxt[0]], True
     if len(pts) < 2 or (not dep and not arr):
         return
-    key = f"{hexid}|{pts[0][3]}"
+    key = _entry_key(flog, hexid, pts)
     entry = flog.setdefault(key, {"id": "f" + short_hash(hexid, pts[0][3])[:9], "hex": hexid})
     entry.update({k: rec.get(k) for k in ("role", "label", "op", "callsign", "reg", "type")})
     if dep:
@@ -314,6 +319,16 @@ def _log_flight(flog: dict, hexid: str, rec: dict, pts: list, nxt: list | None, 
     entry["last"] = {"lat": last[0], "lon": last[1], "alt": last[2], "time": iso(datetime.fromtimestamp(last[3], UTC))}
     entry["first"] = {"lat": pts[0][0], "lon": pts[0][1], "time": iso(datetime.fromtimestamp(pts[0][3], UTC))}
     entry["updated"] = iso(now)
+
+
+def _entry_key(flog: dict, hexid: str, pts: list) -> str:
+    """This flight's entry if it has one. Until 2027-01 a flight got a new entry each time its oldest
+    position aged out of the track: one A330 had 15 on 2026-12-30."""
+    start, end = (iso(datetime.fromtimestamp(t, UTC)) for t in (pts[0][3], pts[-1][3]))
+    for k, e in flog.items():
+        if e.get("hex") == hexid and (e.get("first") or {}).get("time", "~") <= end and (e.get("last") or {}).get("time", "") >= start:
+            return k
+    return f"{hexid}|{pts[0][3]}"
 
 
 def _hhmm(value: str) -> str:
@@ -356,7 +371,7 @@ def describe(entry: dict) -> str:
 # KC-135, have the flight tracker agent deploy an alert"): this many distinct aircraft of one kind
 # landing at, or taking off from, one watched base within `hours`. Set in flights.yaml (`surges`).
 SURGE_DEFAULTS = [{"label": "C-17 transports", "types": ["C17"], "min": 4, "hours": 12},
-                  {"label": "KC-135 tankers", "types": ["K35R", "K35E"], "min": 4, "hours": 12}]
+                  {"label": "US tankers (KC-135, KC-46)", "types": ["K35R", "K35E", "B762", "KC46"], "min": 4, "hours": 12}]
 ALERT_HOURS = 24          # a surge is shown on the dashboard while its last movement is this recent
 
 
