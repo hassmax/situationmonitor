@@ -184,6 +184,26 @@ def _aircraft_kind(t: dict) -> str | None:
     return None if tanker == airlift else "tanker" if tanker else "airlift"
 
 
+_KC_RE = re.compile(r"\bKC[- ]?(?:135|46|10)", re.IGNORECASE)
+_SHIP_WORDS = re.compile(r"\b(?:oil|fuel|crude|LNG|gas|ships?|vessels?)\b", re.IGNORECASE)
+_GENERIC_WHAT = re.compile(r"^$|\b(?:aircraft|planes?|jets?|forces|assets)$", re.IGNORECASE)
+
+
+def _moves_tankers(rec: dict) -> bool:
+    """A delivery of refueling aircraft, by its cargo, or by its summary when the cargo names no aircraft
+    ("aircraft", "forces"). Same rule as tankerMove in site/app.js. Ships are left out."""
+    t = rec.get("transfer") or {}
+    if t.get("mode") in ("sea", "land"):
+        return False
+    what = (t.get("what") or "").strip()
+    text = what
+    if not _TANKER_WHAT.search(what):
+        if re.search(r"[A-Z]{1,3}[- ]?\d", what) or not _GENERIC_WHAT.search(what):
+            return False
+        text = rec.get("summary") or ""
+    return bool(_TANKER_WHAT.search(text)) and (t.get("mode") == "air" or bool(_KC_RE.search(text)) or not _SHIP_WORDS.search(text))
+
+
 def _same_evidence(a: dict, b: dict) -> bool:
     """Transponder data on one kind of aircraft says nothing about another on the same route: two tracked
     C-17s must not confirm a report of five KC-46s."""
@@ -199,7 +219,8 @@ def _find_transfer(events: list[dict], cand: dict) -> dict | None:
         et = e.get("transfer") or {}
         if (e["type"] == "arms_transfer" and et.get("supplier") == t.get("supplier")
                 and et.get("recipient") == t.get("recipient") and et.get("kind") == t.get("kind")
-                and abs(ct - parse_time(e["time"])) <= TRANSFER_WINDOW and _same_route(e, cand) and _same_evidence(et, t)):
+                and abs(ct - parse_time(e["time"])) <= TRANSFER_WINDOW and _same_route(e, cand) and _same_evidence(et, t)
+                and _moves_tankers(e) == _moves_tankers(cand)):
             return e
     return None
 
@@ -1017,6 +1038,16 @@ def _finish_alert(e: dict) -> None:
         e["summary"] = f"{lead}."
 
 
+def _tankers_confirmed(e: dict) -> bool:
+    """Two independent sources each report tankers in their own words. The event's own status isn't
+    enough: reports of other aircraft can be folded into it (by place, or by the duplicate check)."""
+    evidence = [evidence_source(r) for r in e["reports"] if _TANKER_WHAT.search(r.get("summary") or "")]
+    groups = {group for group, _ in evidence}
+    strong = groups - WEAK_GROUPS
+    return len(strong) >= 2 and (any(not side and group in strong for group, side in evidence)
+                                 or len({side for _, side in evidence if side}) >= 2)
+
+
 def apply_status(events: list[dict], cells: list[dict]) -> None:
     index = CellIndex(cells)
     for e in events:
@@ -1053,6 +1084,10 @@ def apply_status(events: list[dict], cells: list[dict]) -> None:
         else:
             e["status"] = "claimed"
         e["sources_count"] = len(counted)
+        if e.get("transfer"):
+            e["transfer"].pop("confirmed", None)
+            if _moves_tankers(e) and _tankers_confirmed(e):
+                e["transfer"]["confirmed"] = True  # the page draws a reported tanker move only with this
         if not e.get("wave") and not e.get("alert"):
             # a combined headline written when duplicates were folded (dedupe.py) leads until a new
             # report arrives; then the best single report leads again

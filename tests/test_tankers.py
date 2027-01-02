@@ -213,6 +213,33 @@ def test_tracked_aircraft_confirm_only_their_own_kind():
     assert not events[0]["transfer"]["tracked"]
 
 
+def test_a_reported_tanker_move_needs_two_sources_that_each_report_tankers():
+    s = state(normal=0)
+    for i in range(1, 6):
+        fly(s, i, (20, *MCCONNELL, 3000), (10, *RAMSTEIN, 2000))
+    (base,) = routes(s)
+
+    def rep(what, summary, source, mode="air"):
+        item = {**base["item"], "url": f"https://example.org/{source}", "source": source, "source_id": source, "group": source, "side": None}
+        t = {k: v for k, v in base["transfer"].items() if k not in ("tracked", "confirmed")}
+        return {**base, "summary": summary, "item": item, "transfer": {**t, "what": what, "mode": mode}}
+
+    def status(events):
+        merge.apply_status(events, [])
+        return [(e["status"], bool(e["transfer"].get("confirmed"))) for e in events]
+    kc, c17 = rep("5 KC-46", "Five KC-46 tankers left.", "a"), rep("C-17", "Two C-17s left.", "b")
+    vague = rep("aircraft", "US aircraft left.", "c")
+    for pair in ((kc, c17), (c17, kc), (kc, vague), (vague, kc)):
+        assert status(_merged(*pair)) == [("unconfirmed", False)] * 2
+    named = rep("aircraft", "US KC-46 tankers left.", "d", "unspecified")     # cargo names none, the summary does
+    assert status(_merged(kc, named)) == [("corroborated", True)]
+    assert status(_merged(kc, {**named, "item": {**named["item"], "source_id": "a", "source": "a", "group": "a"}})) == [("unconfirmed", False)]
+    # folded by place or by the duplicate check: corroborated as a movement, not as tankers
+    events = _merged(kc)
+    events[0]["reports"] += _merged(c17)[0]["reports"]
+    assert status(events) == [("corroborated", False)]
+
+
 def test_only_aircraft_at_the_end_now_are_counted():
     s = state(normal=0)
     for i in range(1, 8):

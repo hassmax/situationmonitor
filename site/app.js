@@ -2376,20 +2376,21 @@
   const WINDOW_TEXT = { 6: "last 6 hours", 24: "last 24 hours", 72: "last 3 days", 168: "last 7 days" };
   const windowText = () => WINDOW_TEXT[S.windowH] || `last ${S.windowH} hours`;
   // US refueling tankers on the move get a line only once confirmed (the owner, 2027-01-02): tracked by
-  // transponder (pipeline/tankers.py, flights.py) or corroborated with both ends named (the KC-46s reported leaving Al Udeid on 2026-12-31, for nowhere
-  // named, were a stub in the Gulf). Filed as a deployment, they count too.
-  // The words match merge.py (_TANKER_WHAT); ships are left out by how they travel. Cargo that names no
-  // aircraft ("aircraft", "forces") is judged by the summary.
+  // transponder (pipeline/tankers.py, flights.py), or reported as tankers by two independent sources
+  // (merge.py sets transfer.confirmed) with both ends named. Filed as a deployment, they count too.
+  // Same rule as _moves_tankers in merge.py: the cargo decides, or the summary when the cargo names no
+  // aircraft ("aircraft", "forces"). Ships are left out.
   const TANKER_RE = /\b(?:KC[- ]?(?:135|46|10)\w*|stratotankers?|pegasus|(?:aerial|air)[ -]refuel\w*|refuel(?:l?ing|l?ers?)|tankers?)\b/i;
   const tankerMove = (e) => {
-    const t = e.transfer, what = t.what || "";
-    if (t.supplier !== "US" || tkind(e) !== "delivery" || !["air", "unspecified", undefined, null].includes(t.mode)) return false;
-    if (TANKER_RE.test(what)) return t.mode === "air" || !/\b(?:oil|fuel|crude|LNG|gas|ship|vessel)\b/i.test(what);
-    const generic = !/[A-Z]{1,3}[- ]?\d/.test(what) && /^$|\b(?:aircraft|planes?|jets?|forces|assets)$/i.test(what.trim());
-    return generic && t.mode === "air" && TANKER_RE.test(e.summary || "");
+    const t = e.transfer, what = (t.what || "").trim();
+    if (t.supplier !== "US" || tkind(e) !== "delivery" || t.mode === "sea" || t.mode === "land") return false;
+    const generic = !/[A-Z]{1,3}[- ]?\d/.test(what) && /^$|\b(?:aircraft|planes?|jets?|forces|assets)$/i.test(what);
+    const text = TANKER_RE.test(what) ? what : generic ? e.summary || "" : "";
+    return TANKER_RE.test(text) && (t.mode === "air" || /\bKC[- ]?(?:135|46|10)/i.test(text)
+      || !/\b(?:oil|fuel|crude|LNG|gas|ships?|vessels?)\b/i.test(text));
   };
   const confirmedMove = (e) => !!e.transfer.tracked
-    || (e.status === "corroborated" && [e.transfer.from, e.transfer.to].every((p) => p && p.place && !p.region));
+    || (!!e.transfer.confirmed && [e.transfer.from, e.transfer.to].every((p) => p && p.place && !p.region));
   function buildSupply() {
     const out = { flows: [], pledges: [] };
     if (!S.data || (S.off.has("crate") && S.off.has("coin"))) return out;
