@@ -2375,6 +2375,13 @@
   // delivery on it falls in the selected window (6 hours to 7 days).
   const WINDOW_TEXT = { 6: "last 6 hours", 24: "last 24 hours", 72: "last 3 days", 168: "last 7 days" };
   const windowText = () => WINDOW_TEXT[S.windowH] || `last ${S.windowH} hours`;
+  // US refueling tankers on the move get a line only once confirmed (the owner, 2027-01-02): tracked by
+  // transponder (pipeline/tankers.py, flights.py) or corroborated with both ends named (the KC-46s reported leaving Al Udeid on 2026-12-31, for nowhere
+  // named, were a stub in the Gulf). Filed as a deployment, they count too.
+  const TANKER_RE = /\b(?:KC-?(?:135|46|10)|stratotankers?|(?:aerial|air) (?:refuel\w*|tankers?)|refuel(?:l?ing|l?ers?)\b|tanker (?:aircraft|planes?|jets?)|US tankers?)/i;
+  const tankerMove = (t) => t.supplier === "US" && tkind({ transfer: t }) === "delivery" && TANKER_RE.test(t.what || "");
+  const confirmedMove = (e) => !!e.transfer.tracked
+    || (e.status === "corroborated" && [e.transfer.from, e.transfer.to].every((p) => p && p.place && !p.region));
   function buildSupply() {
     const out = { flows: [], pledges: [] };
     if (!S.data || (S.off.has("crate") && S.off.has("coin"))) return out;
@@ -2382,7 +2389,7 @@
     const flows = new Map(), pledges = new Map();
     for (const e of S.data.events) {
       const t = e.transfer;
-      if (e._archived || e.type !== "arms_transfer" || !t || e._t < since || (S.asOf && e._t > until) || !inScope(e) || !S.statusOn.has(e.status)) continue;
+      if (e._archived || !t || !(e.type === "arms_transfer" ? !tankerMove(t) || confirmedMove(e) : e.type === "deployment" && own(t) && tankerMove(t) && confirmedMove(e)) || e._t < since || (S.asOf && e._t > until) || !inScope(e) || !S.statusOn.has(e.status)) continue;
       if (!matches(e) || (S.quick && !quickMatch(e, S.quick))) continue;
       const kind = tkind(e);
       if (kind === "interdiction") continue;
@@ -3332,28 +3339,6 @@
       <p class="intel-sub">${sub}</p>${body}
       <p class="brief-note">Compiled from this map's own events. Open the reports behind an item before relying on it.</p></section>`;
 
-  // US tanker watch (pipeline/tankers.py): crossings toward Europe and the Middle East against past weeks.
-  // Tracked and reported tankers are separate measures, shown separately.
-  const TANKER_SCOPES = ["world", "mideast", "nato_east"];
-  const tankersUnusual = () => !!S.data.tankers && TANKER_SCOPES.includes(S.region || "world") && ["raised", "massive", "reported"].includes(S.data.tankers.level);
-  function tankerHtml(byId) {
-    const t = S.data && S.data.tankers;
-    if (!t || !TANKER_SCOPES.includes(S.region || "world")) return "";
-    const n = t.counts || {}, usual = t.usual || {}, top = t.highest || {};
-    const row = (k, name) => `<tr><th scope="row">${name}</th><td>${esc(String(n[k] ?? 0))}</td><td>${esc(String(usual[k] ?? "–"))}</td><td>${esc(String(top[k] ?? "–"))}</td></tr>`;
-    const reports = (t.reports || []).filter((r) => byId.has(r.id)).slice(0, 3);
-    const old = Date.now() - Date.parse(t.checked) > 3 * HOUR;
-    return `<h4>US aerial tankers <span class="note">last 3 days</span></h4>
-      <p class="tk-level tk-${esc(old ? "none" : t.level || "none")}">${esc(old ? "Tracking out of date" : t.label)}</p>
-      <table class="tk-table"><thead><tr><th scope="col">Tracked aircraft</th><th scope="col">Now</th><th scope="col">Usual</th><th scope="col">Most</th></tr></thead>
-        <tbody>${row("east", "Americas to Europe or Middle East")}${row("west", "Back to the Americas")}${row("gulf", "Into the Middle East")}</tbody></table>
-      ${(t.precedents || []).length ? `<p class="brief-note">For scale, crossings to Europe or the Middle East peaked at ${t.precedents.map((p) => `${esc(String(p.east))} in the 3 days to ${esc(new Date(p.date + "T00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }))}`).join(" and ")}, before the US strikes on Iran.</p>` : ""}
-      ${!old && t.enough === false ? `<p class="brief-note">Only ${esc(String(t.hours_covered))} of the last 72 hours have tracking data, so these counts may be low.</p>` : ""}
-      ${old ? `<p class="brief-note">Tracking last updated ${esc(ago(Date.parse(t.checked)))}.</p>` : ""}
-      ${reports.length ? `<p class="brief-note">Also reported, counted separately:</p><ol class="brief-highlights">${reports.map((r) => devRow(byId.get(r.id))).join("")}</ol>` : ""}
-      <p class="brief-note">Tankers can fly with trackers off, so real numbers may be higher. This shows where they went, not why. Usual and most: the past ${esc(String(t.baseline_windows || 0))} three-day periods. <a href="https://opendatacommons.org/licenses/odbl/1-0/" target="_blank" rel="noopener noreferrer">Flight data: adsb.lol contributors</a>.</p>`;
-  }
-
   // The brief for the world, or the selected region: the analyst's lead judgments, then where it is busiest.
   function worldBriefHtml() {
     const a = (S.data && S.data.analysis) || {};
@@ -3382,7 +3367,6 @@
       `${Number.isFinite(written) ? `Assessment written ${esc(ago(written))}` : "No assessment yet"} · counts for the last 24 hours`,
       `<h4>Bottom line</h4>${lead}
       ${Number.isFinite(written) && Date.now() - written > 3 * HOUR ? '<p class="brief-stale" role="status">This assessment is over 3 hours old.</p>' : ""}
-      ${tankerHtml(byId)}
       <h4>Where it is busiest <span class="note">events, last 24 h · ▲ busier than the week before</span></h4>${hotHtml}
       <p class="brief-note">Click a country here or on the globe for its own brief.</p>
       ${regions.length ? `<details class="brief-disclosure"><summary>Full regional assessment (${regions.reduce((n, r) => n + r.judgments.length, 0)})</summary>${body}</details>` : ""}
@@ -3460,7 +3444,7 @@
     const moving = regions.flatMap((r) => r.judgments || []).filter((j) => j.trend && j.trend !== "steady").length;
     const scope = selectedRegion()?.name || "Worldwide";
     return `<li class="brief-teaser"><button type="button" data-brief><span class="intel-kicker">Intelligence brief</span>
-      <span class="bt-line">${esc(scope)}${searching ? " · all events, not only this search" : `${moving ? ` · ${esc(plural(moving, "development"))} changing` : ""}${tankersUnusual() ? " · US tankers" : ""} · where it is busiest`}</span>
+      <span class="bt-line">${esc(scope)}${searching ? " · all events, not only this search" : `${moving ? ` · ${esc(plural(moving, "development"))} changing` : ""} · where it is busiest`}</span>
       <span class="bt-go" aria-hidden="true">›</span></button></li>`;
   }
 

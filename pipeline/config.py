@@ -67,6 +67,8 @@ class Config:
     flight_bases: list = field(default_factory=list)  # bases the flight agent watches (flights.yaml)
     flight_surges: list | None = None  # surge alert rules (flights.yaml `surges`; None: flights.SURGE_DEFAULTS)
 
+    tanker_bases: list = field(default_factory=list)  # US tanker bases at home (flights.yaml `tanker_bases`)
+
     @property
     def theater_ids(self) -> set[str]:
         return {t["id"] for t in self.theaters}
@@ -95,4 +97,4 @@ def load() -> Config:
     flight_surges = flights_cfg.get("surges")
     return Config(theaters=theaters, sources=sources, settings=settings, removed=removed_ids, outlets=outlets,
                   alerts=alerts, control=control, frontlines=frontlines, flight_bases=flight_bases,
-                  flight_surges=flight_surges)
+                  flight_surges=flight_surges, tanker_bases=flights_cfg.get("tanker_bases") or [])

@@ -869,6 +869,8 @@ def _absorb(match: dict, cand: dict) -> None:
         mt, ct_ = match["transfer"], cand["transfer"]
         mt["flights"] = _max_or_none(mt.get("flights"), ct_.get("flights"))
         mt["what"] = mt.get("what") or ct_.get("what")
+        if ct_.get("tracked"):
+            mt["tracked"] = True  # seen on transponders (flights.py, tankers.py)
         mt["value_usd"] = _max_or_none(mt.get("value_usd"), ct_.get("value_usd"))
         mt["from"] = mt.get("from") or ct_.get("from")
         mt["to"] = mt.get("to") or ct_.get("to")

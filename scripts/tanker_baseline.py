@@ -120,7 +120,7 @@ def main():
                 p.write_text(json.dumps(r))
             else:
                 print(d, "not available")
-    st = {"seen": {}, "moves": [], "days": {}, "cover": {}}
+    st = {"seen": {}, "moves": [], "days": {}, "cover": {}, "low": {}, "pos": {}}
     for d in days:
         p = cache / f"{d}.json"
         if not p.exists():
@@ -130,7 +130,9 @@ def main():
             if s["all"]:
                 tankers.cover(st, s["t"])
             for h, v in s["ac"].items():
-                tankers.note(st, h, v[0], v[1], s["t"])
+                tankers.note(st, h, v[0], v[1], s["t"], "", v[2])
+                last = s["t"]
+    tankers.trim(st, last)
     st["credit"] = "adsb.lol contributors, daily archive, ODbL 1.0 (https://opendatacommons.org/licenses/odbl/1-0/)"
     tankers.SEED.write_text(json.dumps(st, separators=(",", ":"), sort_keys=True) + "\n", encoding="utf-8")
     print(len(st["days"]), "days,", len(st["moves"]), "moves,", tankers.SEED.stat().st_size // 1024, "KB")

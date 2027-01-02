@@ -1,0 +1,22 @@
+// US tankers get a line on the map only once confirmed (tracked or corroborated); Tel Aviv's clock.
+const fs = require("fs"), assert = require("assert"), path = require("path");
+const code = fs.readFileSync(path.join(__dirname, "../site/app.js"), "utf8");
+assert(code.includes('["Tel Aviv", "Asia/Jerusalem"]'), "Tel Aviv clock");
+const src = code.slice(code.indexOf("  const TANKER_RE ="), code.indexOf("  function joinRoutes("));
+const build = (events) => new Function("S", "HOUR", "inScope", "matches", "quickMatch", "tkind", "isMoney", "own", "bestStatus", "km", "countryName",
+  `${src}\n${code.slice(code.indexOf("  function joinRoutes("), code.indexOf("  // ------------------------------------------------------------------ carriers", code.indexOf("  function joinRoutes(")))}; return buildSupply();`)(
+  { data: { events }, off: new Set(), windowH: 72, statusOn: new Set(["corroborated", "unconfirmed", "claimed"]) }, 3600e3, () => true, () => true, () => true,
+  (e) => e.transfer.kind || "delivery", () => false, (t) => t.supplier && t.supplier === t.recipient, (ev) => ev[0].status, () => 1e4, (c) => c).flows;
+const ev = (type, status, what, extra = {}) => ({ id: what, type, status, _t: Date.now() - 3600e3, transfer: { kind: "delivery", supplier: "US", recipient: "US", mode: "air", what,
+  from: { place: "Al Udeid Air Base", lat: 25.1, lon: 51.3 }, to: { place: "Tel Aviv", lat: 32, lon: 34.8 }, ...extra } });
+assert.strictEqual(build([ev("deployment", "corroborated", "5 Boeing KC-46A Pegasus tankers")]).length, 1, "a corroborated move filed as a deployment");
+assert.strictEqual(build([ev("deployment", "corroborated", "KC-46A tankers", { to: { place: "Middle East (CENTCOM area)", lat: 27, lon: 51, region: true } })]).length, 0, "no named end");
+assert.strictEqual(build([ev("arms_transfer", "corroborated", "aerial refuelers", { recipient: "IL", from: null })]).length, 0, "no named start");
+assert.strictEqual(build([ev("deployment", "unconfirmed", "KC-135 tankers")]).length, 0);
+assert.strictEqual(build([ev("arms_transfer", "unconfirmed", "KC-135 tankers")]).length, 0, "one source alone draws no tanker line");
+assert.strictEqual(build([ev("arms_transfer", "claimed", "aerial refuelers", { recipient: "IL" })]).length, 0);
+assert.strictEqual(build([ev("arms_transfer", "unconfirmed", "US tankers (KC-135, KC-46)", { tracked: true })]).length, 1, "tracked by transponder");
+assert.strictEqual(build([ev("arms_transfer", "unconfirmed", "C-17 transports")]).length, 1, "other movements as before");
+assert.strictEqual(build([ev("deployment", "corroborated", "two battalions")]).length, 0, "other deployments as before");
+assert.strictEqual(build([ev("arms_transfer", "unconfirmed", "crude from an oil tanker", { supplier: "IR" })]).length, 1);
+console.log("PASS: tanker lines only when tracked or corroborated; other routes unchanged; Tel Aviv clock.");

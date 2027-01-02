@@ -1,10 +1,12 @@
-"""The US tanker watch: crossings counted wherever they land, judged against earlier weeks."""
+"""US tanker lines: crossings counted wherever they land, drawn only when unusual and confirmed."""
 from datetime import datetime, timedelta, timezone
 
-import alerts
-import analyst
+import config
 import flights
+import geo
+import merge
 import tankers
+from common import make_item
 
 NOW = datetime(2027, 1, 2, 12, 0, tzinfo=timezone.utc)
 KANSAS, GERMANY, QATAR, ATLANTIC = (37.6, -97.3), (49.4, 7.6), (25.1, 51.3), (50.0, -20.0)
@@ -16,7 +18,7 @@ def hexid(i):
 
 def state(normal=1, days=40):
     """Weeks with `normal` crossings a day, by a different aircraft each time."""
-    st = {"seen": {}, "moves": [], "days": {}, "cover": {}}
+    st = {"seen": {}, "moves": [], "days": {}, "cover": {}, "low": {}, "pos": {}}
     for h in range(days * 24 + 1):
         tankers.cover(st, NOW.timestamp() - h * 3600)
     for d in range(days, 0, -1):
@@ -37,66 +39,62 @@ def cross(s, n, start=KANSAS, end=GERMANY, hours_ago=10, first=1):
         tankers.note(s["tankers"], hexid(i), *end, t + 8 * 3600)
 
 
-def event(i, summary, lat=32.0, lon=34.9, hours=5, **kw):
-    return {"id": i, "time": (NOW - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ"), "summary": summary,
-            "lat": lat, "lon": lon, "status": "unconfirmed", **kw}
-
-
 def test_levels_tell_a_massive_movement_from_routine_traffic():
     s = state()
-    assert tankers.reading(s, [], NOW)["level"] == "normal"
+    assert tankers.reading(s, NOW)["levels"]["east"] == "normal"
     cross(s, 5)
-    assert tankers.reading(s, [], NOW)["level"] == "raised"
+    assert tankers.reading(s, NOW)["levels"]["east"] == "raised"
     cross(s, 12, first=20)
-    r = tankers.reading(s, [], NOW)
-    assert r["level"] == "massive" and r["counts"]["east"] >= 17 and r["usual"]["east"] == 3
+    r = tankers.reading(s, NOW)
+    assert r["levels"]["east"] == "massive" and r["counts"]["east"] >= 17 and r["usual"]["east"] == 3
 
 
 def test_a_busy_month_raises_the_bar():
     s = state(normal=4)   # 12 in 72 hours is this month's usual
-    assert tankers.reading(s, [], NOW)["level"] == "normal"
+    assert tankers.reading(s, NOW)["levels"]["east"] == "normal"
 
 
 def test_as_many_going_home_is_rotation_not_a_massive_movement():
     s = state()
     cross(s, 14)
     cross(s, 14, start=GERMANY, end=KANSAS, first=100)
-    assert tankers.reading(s, [], NOW)["level"] != "massive"
+    assert tankers.reading(s, NOW)["levels"]["east"] != "massive"
 
 
 def test_no_level_without_enough_history_and_gaps_are_not_quiet_days():
-    assert tankers.reading(state(days=6), [], NOW)["level"] is None
+    assert tankers.reading(state(days=6), NOW)["levels"]["east"] is None
     s = state()
     for d in sorted(s["tankers"]["cover"])[-20:-5]:
         del s["tankers"]["cover"][d]
-    assert tankers.reading(s, [], NOW)["baseline_windows"] < tankers.reading(state(), [], NOW)["baseline_windows"]
+    assert tankers.reading(s, NOW)["baseline_windows"] < tankers.reading(state(), NOW)["baseline_windows"]
 
 
-def test_normal_needs_a_fresh_feed_and_the_whole_window():
+def _unread(s, hours):
+    for x in hours:
+        t = NOW - timedelta(hours=x)
+        s["tankers"]["cover"][t.strftime("%Y-%m-%d")] &= ~(1 << t.hour)
+
+
+def test_no_level_and_no_line_without_a_fresh_feed_and_most_of_the_window():
     s = state()
-    later = NOW + timedelta(days=4)
-    r = tankers.reading(s, [], later)
-    assert r["level"] is None and r["stale"] and "unknown" in r["text"]      # a feed four days old
-    gap = lambda s, hours: [s["tankers"]["cover"].__setitem__(d, s["tankers"]["cover"][d] & ~(1 << h)) for d, h in  # noqa: E731
-                            ((lambda t: (t.strftime("%Y-%m-%d"), t.hour))(NOW - timedelta(hours=x)) for x in hours)]
-    gap(s, range(61, 73))  # the first 12 hours of the window
-    assert tankers.reading(s, [], NOW)["hours_covered"] == 60
-    gap(s, range(50, 61))
-    r = tankers.reading(s, [], NOW)
-    assert r["level"] is None and r["label"] == "Not enough tracking data" and "can't be called normal" in r["text"]
-    reports = [event("a", "US KC-135 tankers land in Israel."), event("b", "US KC-46 tankers leave Qatar.")]
-    assert tankers.reading(s, reports, NOW)["label"] == "Movement reported, too little tracking data"
-    cross(s, 15)           # an unusual count stands even so, as a minimum
-    assert tankers.reading(s, [], NOW)["level"] == "massive"
+    cross(s, 15)
+    _unread(s, range(59, 73))
+    assert tankers.reading(s, NOW)["hours_covered"] == 58 and tankers.reading(s, NOW)["levels"]["east"] == "massive"
+    _unread(s, [58])   # return flights may be missing as easily as arrivals: no level, not even a minimum
+    assert tankers.reading(s, NOW)["levels"]["east"] is None and routes(s) == []
+    s = state()
+    cross(s, 15)
+    s["tankers"]["checked"] = NOW.timestamp() - 3 * 3600
+    assert tankers.reading(s, NOW)["levels"]["east"] is None
 
 
 def test_days_with_one_sighting_are_no_baseline_and_an_empty_reply_is_no_reading():
     s = state()
     s["tankers"]["cover"] = {d: 1 for d in s["tankers"]["cover"]}
-    assert tankers.reading(s, [], NOW)["baseline_windows"] == 0
-    s = {"tankers": {"seen": {}, "moves": [], "days": {}, "cover": {}}}
+    assert tankers.reading(s, NOW)["baseline_windows"] == 0
+    s = {"tankers": {"seen": {}, "moves": [], "days": {}, "cover": {}, "low": {}, "pos": {}}}
     tankers.observe(s, [], NOW.timestamp())
-    assert not s["tankers"]["cover"] and tankers.reading(s, [], NOW) is None
+    assert not s["tankers"]["cover"] and tankers.reading(s, NOW) is None
 
 
 def test_a_crossing_lost_over_the_ocean_counts_once_and_the_atlantic_alone_is_no_arrival():
@@ -104,16 +102,16 @@ def test_a_crossing_lost_over_the_ocean_counts_once_and_the_atlantic_alone_is_no
     t = NOW.timestamp() - 40000
     for n, pos in enumerate((KANSAS, ATLANTIC)):
         tankers.note(s["tankers"], hexid(5), *pos, t + n * 9000)
-    assert tankers.reading(s, [], NOW)["counts"]["east"] == 0
+    assert tankers.reading(s, NOW)["counts"]["east"] == 0
     for n in range(3):
         tankers.note(s["tankers"], hexid(5), *GERMANY, t + 20000 + n * 900)
-    assert tankers.reading(s, [], NOW)["counts"]["east"] == 1
+    assert tankers.reading(s, NOW)["counts"]["east"] == 1
     tankers.note(s["tankers"], hexid(5), *QATAR, t + 38000)
-    assert tankers.reading(s, [], NOW)["counts"]["gulf"] == 1
+    assert tankers.reading(s, NOW)["counts"]["gulf"] == 1
 
 
 def test_only_us_tankers_are_read_and_over_the_united_states_too():
-    s = {"tankers": {"seen": {}, "moves": [], "days": {}, "cover": {}}}
+    s = {"tankers": {"seen": {}, "moves": [], "days": {}, "cover": {}, "low": {}, "pos": {}}}
     rows = [{"hex": "AE0361", "t": "K35R", "lat": 37.6, "lon": -97.3}, {"hex": "ae5f93", "t": "B762", "lat": 50, "lon": 6},
             {"hex": "738a01", "t": "B762", "lat": 32, "lon": 34.8},   # Israel's own 767 tanker
             {"hex": "ae07e7", "t": "C17", "lat": 50, "lon": 6}, {"hex": "ae0001", "t": "K35R", "lat": None, "lon": None}]
@@ -122,43 +120,56 @@ def test_only_us_tankers_are_read_and_over_the_united_states_too():
     assert flights.classify(rows[1])[1] == "KC-46 tanker" and "KC-46" not in flights.classify(rows[2])[1]
 
 
-def test_reports_are_counted_apart_and_only_us_aircraft_near_the_region():
-    ev = [event("a", "Five US Boeing KC-46A Pegasus aerial refueling tankers departed Al Udeid Air Base in Qatar.", 25.1, 51.3),
-          event("b", "OSINT observers report that numerous US refueling jets are departing Ben Gurion Airport in rapid succession."),
-          event("florida", "Up to 19 US KC-135 and KC-46 tankers moved to bases in Florida.", 28, -82),
-          event("saudi", "An RSAF tanker conducts air-to-air refueling operations for a Yemen mission.", 15, 48),
-          event("ship", "US forces boarded an oil tanker in the Strait of Hormuz.", 26, 56),
-          event("old", "US KC-135 tankers land in Israel.", hours=100)]
-    r = tankers.reading(state(), ev, NOW)
-    assert [x["id"] for x in r["reports"]] == ["a", "b"] and r["reports"][0]["count"] == 5
-    assert r["level"] == "reported" and r["tracked_level"] == "normal"
-    assert tankers.reading(state(), ev[:1], NOW)["level"] == "normal"   # one report alone changes nothing
+CFG = config.load()
 
 
-def test_the_analyst_gets_a_citable_line_only_when_tracked_movement_is_unusual():
+def routes(s, now=NOW):
+    return tankers.route_records(s, now, CFG.flight_bases, CFG.tanker_bases, CFG.theaters, make_item)
+
+
+def fly(s, i, *legs):
+    for hours_ago, lat, lon, alt in legs:
+        tankers.note(s["tankers"], hexid(i), lat, lon, (NOW - timedelta(hours=hours_ago)).timestamp(), "", alt)
+
+
+MCCONNELL, RAMSTEIN = (37.62, -97.27), (49.44, 7.6)
+
+
+def test_a_usual_number_of_crossings_draws_nothing():
     s = state()
-    assert tankers.for_analyst(tankers.reading(s, [], NOW), flights.MAP_LINK) == []
-    cross(s, 15)
-    r = tankers.reading(s, [], NOW)
-    line = tankers.for_analyst(r, flights.MAP_LINK)
-    th = [{"id": "mideast", "name": "Middle East", "camera": {"lat": 28.5, "lng": 45.0}},
-          {"id": "latam", "name": "Latin America", "camera": {"lat": 5, "lng": -70}}]
-    shown = analyst.regions([], th, [], {"aircraft": [], "movements": line, "tanker_watch": r}, NOW)
-    assert [x["region"] for x in shown] == ["mideast"]
-    assert shown[0]["us_tanker_watch"]["level"] == "massive" and shown[0]["flight_movements"][0]["id"] == "tankerwatch"
-    assert "strike" not in line[0]["text"].lower()
+    fly(s, 1, (20, *MCCONNELL, 3000), (10, *RAMSTEIN, 2000))
+    assert tankers.reading(s, NOW)["counts"]["east"] == 4 and routes(s) == []
 
 
-def test_one_alert_per_massive_movement():
-    s = state()
-    assert tankers.alerts(s, tankers.reading(s, [], NOW), flights.MAP_LINK) == []
-    cross(s, 15)
-    r = tankers.reading(s, [], NOW)
-    first = tankers.alerts(s, r, flights.MAP_LINK)
-    s["tankers"]["checked"] += 900
-    again = tankers.alerts(s, tankers.reading(s, [], NOW + timedelta(minutes=15)), flights.MAP_LINK)
-    assert len(first) == 1 and first[0]["id"] == again[0]["id"]
-    assert "not why" in alerts._surge_text(first[0], "https://example.org")
+def test_an_unusual_movement_draws_a_line_per_shared_end_and_grows_without_repeating():
+    s = state(normal=0)
+    for i in range(1, 6):
+        fly(s, i, (20, *MCCONNELL, 3000), (10, *RAMSTEIN, 2000))
+    for i in range(6, 9):   # start not seen; lost over Bulgaria
+        fly(s, i, (20, 40.0, -80.0, 33000), (8, 42.6, 24.0, 33000))
+    fly(s, 9, (20, 40.0, -80.0, 33000), (0.5, 47.0, 2.0, 33000))    # still in the air
+    fly(s, 10, (20, 40.0, -80.0, 33000), (8, 46.5, 2.5, 33000))     # alone over France
+    recs = {r["place"]: r for r in routes(s)}
+    assert set(recs) == {"Ramstein Air Base", "Last seen over Bulgaria"}
+    t = recs["Ramstein Air Base"]["transfer"]
+    assert (t["from"]["place"], t["flights"], t["tracked"], t["supplier"], t["recipient"]) == ("McConnell Air Force Base", 5, True, "US", "US")
+    dark = recs["Last seen over Bulgaria"]["transfer"]
+    assert dark["from"] is None and dark["to"]["last_seen"] and dark["to"]["region"] and (dark["to"]["lat"], dark["to"]["lon"]) == (42.6, 24.0)
+    assert "no landing seen" in recs["Last seen over Bulgaria"]["summary"]
+    assert routes(s) == []                       # nothing new: not sent again
+    fly(s, 11, (20, *MCCONNELL, 3000), (5, *RAMSTEIN, 2000))
+    (more,) = routes(s)
+    assert more["transfer"]["flights"] == 6
+
+    class NoLookup:
+        def locate(self, *a, **k):
+            return None
+    events = []
+    for r in (recs["Ramstein Air Base"], more):
+        cand = geo.place_record(r, NoLookup(), CFG.theaters)
+        cand["item"] = r["item"]
+        events = merge.merge(events, [cand])
+    assert len(events) == 1 and events[0]["transfer"]["flights"] == 6 and events[0]["transfer"]["tracked"]
 
 
 def test_a_flight_keeps_one_log_entry_as_its_oldest_positions_age_out():

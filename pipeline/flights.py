@@ -542,7 +542,7 @@ def surge_records(state: dict, now: datetime, bases: list[dict], theaters: list[
             "country": dest.get("country"), "lat": dest["lat"], "lon": dest["lon"], "origins": [], "attacker": None,
             "parties": [], "launched": None, "intercepted": None, "alert": False, "legal_basis": None,
             "transfer": {"kind": "delivery", "via": [], "value_usd": None, "supplier": operator, "recipient": operator,
-                         "mode": "air", "what": s["label"], "flights": count, "money": False,
+                         "mode": "air", "what": s["label"], "flights": count, "money": False, "tracked": True,
                          "from": {"place": origin["name"], "lat": origin["lat"], "lon": origin["lon"]} if origin else None,
                          "to": {"place": dest["place"], "lat": dest["lat"], "lon": dest["lon"],
                                 **({"region": True, "last_seen": True} if dest.get("last_seen") else {})}},

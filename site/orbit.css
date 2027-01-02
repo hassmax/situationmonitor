@@ -185,17 +185,5 @@ body.film::after { background: none !important; }
 /* the list's heading on one line */
 #feedTitle { font-size: 24px; white-space: nowrap; }
 
-/* US tanker watch in the brief (tankerHtml) */
-.tk-level { margin: 6px 0 4px; font: 600 16px/1.3 var(--font); color: var(--ink); }
-.tk-massive { color: #ff8a6a; }
-.tk-raised, .tk-reported { color: #f5c46b; }
-.tk-table { width: 100%; border-collapse: collapse; font-size: 12.5px; color: var(--ink-2); }
-.tk-table th { padding: 5px 0; text-align: left; font-weight: 400; }
-.tk-table th + th, .tk-table td { width: 48px; text-align: right; }
-.tk-table thead th { font-size: 11.5px; color: var(--ink-3); }
-.tk-table td { font-variant-numeric: tabular-nums; }
-.tk-table td:nth-child(2) { font-weight: 650; color: var(--ink); }
-.tk-table tbody tr { border-top: 1px solid var(--line); }
-
 /* seven clocks between the title and the menu on smaller desktops */
 @media (min-width: 1280px) and (max-width: 1399px) { .clock { padding: 0 11px; } }

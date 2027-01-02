@@ -11,6 +11,23 @@ surges:
   - {label: C-17 transports, types: [C17], min: 4, hours: 12}
   - {label: "US tankers (KC-135, KC-46)", types: [K35R, K35E, B762, KC46], min: 4, hours: 12}
 
+# Where US tankers usually leave from at home (tankers.py): names the start of a crossing when the
+# aircraft was seen low within 40 km of one; otherwise the line starts from the United States as a whole.
+tanker_bases:
+  - {name: McConnell Air Force Base, country: US, country_name: United States, lat: 37.623, lon: -97.267}
+  - {name: MacDill Air Force Base, country: US, country_name: United States, lat: 27.849, lon: -82.521}
+  - {name: Fairchild Air Force Base, country: US, country_name: United States, lat: 47.615, lon: -117.656}
+  - {name: Pease Air National Guard Base, country: US, country_name: United States, lat: 43.078, lon: -70.823}
+  - {name: Seymour Johnson Air Force Base, country: US, country_name: United States, lat: 35.339, lon: -77.961}
+  - {name: Travis Air Force Base, country: US, country_name: United States, lat: 38.263, lon: -121.927}
+  - {name: Joint Base McGuire-Dix-Lakehurst, country: US, country_name: United States, lat: 40.016, lon: -74.592}
+  - {name: Altus Air Force Base, country: US, country_name: United States, lat: 34.667, lon: -99.267}
+  - {name: March Air Reserve Base, country: US, country_name: United States, lat: 33.881, lon: -117.259}
+  - {name: Grissom Air Reserve Base, country: US, country_name: United States, lat: 40.648, lon: -86.152}
+  - {name: Bangor International Airport, country: US, country_name: United States, lat: 44.807, lon: -68.828}
+  - {name: Tinker Air Force Base, country: US, country_name: United States, lat: 35.415, lon: -97.387}
+  - {name: Cecil Airport, country: US, country_name: United States, lat: 30.219, lon: -81.877}
+
 bases:
   # United Kingdom and Europe
   - {name: RAF Fairford, country: GB, country_name: United Kingdom, lat: 51.682, lon: -1.790}

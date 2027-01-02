@@ -184,8 +184,6 @@ def send_telegram(token: str, chat_id: str, text: str) -> bool:
 
 
 def _surge_text(a: dict, base: str) -> str:
-    if a.get("message"):  # the tanker watch words its own (tankers.alerts)
-        return "\n".join([a["message"]] + ([base] if base else []))
     lines = [f"Flight alert: {a['count']} {a['label']} {'at' if a['way'] == 'to' else 'leaving'} {a['base']}", a["text"],
              "From aircraft transponders (adsb.lol): where they went, not why.", a["url"]]
     if base:

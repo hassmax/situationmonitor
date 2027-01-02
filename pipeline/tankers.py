@@ -1,17 +1,17 @@
-"""US aerial tanker watch: how many tankers are moving toward Europe and the Middle East, against a
-normal few weeks. No model calls.
+"""US aerial tanker watch: confirmed movements toward Europe and the Middle East, as lines on the map.
+No model calls.
 
-The owner asked (2027-01-01) for tanker movements that tell a massive movement from routine traffic.
-The surge rule in flights.py could not: it counts aircraft at one watched base within 12 hours, and
-has no idea of a usual day.
+The owner asked (2027-01-01) for tanker movements that tell a massive movement from routine traffic,
+and then (2027-01-02) "I don't want it as a stand out report, I just want supply lines going from
+places once movements are confirmed". The surge rule in flights.py could not: it counts aircraft at
+one watched base within 12 hours, and has no idea of a usual day.
 
-Two separate measures, never added together:
-- tracked: US tankers (KC-135, KC-46) in the same adsb.lol reply the flight agent reads. Each
-  aircraft's last region is remembered, so one seen over the Americas and later over Europe is a
-  crossing, whichever base it used and wherever receivers lost it. Distinct aircraft over the last
-  WINDOW_H hours are compared with every earlier 72-hour window of the last BASELINE_DAYS days.
-- reported: this map's own events in Europe or the Middle East that report US tankers. Tankers often
-  fly with transponders off, so a normal tracked count never shows that nothing is moving.
+US tankers (KC-135, KC-46) are read from the adsb.lol reply the flight agent already has. Each
+aircraft's last region is remembered, so one seen over the Americas and later over Europe is a
+crossing, whichever base it used and wherever receivers lost it. Distinct aircraft over the last
+WINDOW_H hours are compared with every earlier 72-hour window of the last BASELINE_DAYS days. Only a
+count above usual (raised or massive) becomes lines, written like the flight agent's surges. With too
+few hours read there is no level and no line: return flights could be missing as easily as arrivals.
 
 The history before this module existed comes from adsb.lol's public daily archive
 (config/tanker_baseline.json, made by scripts/tanker_baseline.py; ODbL 1.0).
@@ -19,11 +19,10 @@ The history before this module existed comes from adsb.lol's public daily archiv
 from __future__ import annotations
 
 import json
-import re
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from common import UTC, iso, parse_time
+from common import UTC, haversine_km, iso, log
 
 SEED = Path(__file__).parent / "config" / "tanker_baseline.json"
 TYPES = {"K35R": "KC-135", "K35E": "KC-135", "K35T": "KC-135", "B762": "KC-46", "KC46": "KC-46"}
@@ -44,16 +43,18 @@ RAISED_MIN, MASSIVE_MIN, MASSIVE_TIMES = 5, 12, 2.0
 # Crossings can only be called normal if the trackers were being read: at least COVER_MIN of a window's
 # 72 hours must have a feed reading (GitHub drops some runs), and the last one must be recent.
 COVER_MIN, FRESH_H, FEED_MIN = 58, 3, 10
-REPORT_H = 72
-# The same 72-hour count, from the same archive, at its highest before the US struck Iran (22 June 2025
-# and 28 February 2026). Shown for scale; two cases are no forecast.
-PRECEDENTS = [{"date": "2025-06-18", "east": 25}, {"date": "2026-02-19", "east": 31}]
 
-REPORT_RE = re.compile(r"\b(?:KC-?135\w*|KC-?46\w*|stratotankers?|(?:aerial|air|in-flight|mid-?air)[ -](?:to-air )?refuel\w*|refuel(?:l?ing|l?er)s? "
-                       r"(?:aircraft|planes?|jets?|tankers?)|tanker (?:aircraft|planes?|jets?)|air force tankers?)\b", re.I)
-US_RE = re.compile(r"\b(?:U\.?S\.?|USAF|America[n']?s?|United States|KC-?135\w*|KC-?46\w*|stratotankers?)(?=\W|$)")
-COUNT_WORDS = {w: n for n, w in enumerate("two three four five six seven eight nine ten eleven twelve".split(), 2)}
-COUNT_RE = re.compile(r"\b(\d{1,3}|" + "|".join(COUNT_WORDS) + r")\b(?!-)(?=(?:\s+[\w.-]+){0,6}?\s+(?:tankers?|refuel\w*|stratotankers?|KC-?\d+\w*))", re.I)
+LOW_FT, BASE_KM = 12000, 40       # seen this low this near a base: leaving or arriving there
+DARK_MINUTES = 60                 # not seen for this long, never seen landing: the line ends where tracking stopped
+GROUP_MIN = 2                     # aircraft that share an end; one alone draws no line
+COUNTRY = {
+    "GB": "the United Kingdom", "IE": "Ireland", "FR": "France", "ES": "Spain", "PT": "Portugal", "DE": "Germany", "IT": "Italy", "NL": "the Netherlands",
+    "BE": "Belgium", "LU": "Luxembourg", "CH": "Switzerland", "AT": "Austria", "CZ": "Czechia", "SK": "Slovakia", "HU": "Hungary", "PL": "Poland",
+    "DK": "Denmark", "NO": "Norway", "SE": "Sweden", "FI": "Finland", "EE": "Estonia", "LV": "Latvia", "LT": "Lithuania", "RO": "Romania",
+    "BG": "Bulgaria", "GR": "Greece", "RS": "Serbia", "HR": "Croatia", "SI": "Slovenia", "BA": "Bosnia and Herzegovina", "ME": "Montenegro",
+    "MK": "North Macedonia", "AL": "Albania", "TR": "Türkiye", "CY": "Cyprus", "IL": "Israel", "JO": "Jordan", "LB": "Lebanon", "SY": "Syria",
+    "IQ": "Iraq", "SA": "Saudi Arabia", "KW": "Kuwait", "QA": "Qatar", "AE": "the United Arab Emirates", "OM": "Oman", "EG": "Egypt", "BH": "Bahrain",
+}
 
 
 def zone(lat: float, lon: float) -> str | None:
@@ -88,7 +89,7 @@ def kinds(a: str, b: str) -> list[str]:
 def _store(state: dict) -> dict:
     st = state.get("tankers")
     if not st:
-        st = {"seen": {}, "moves": [], "days": {}, "cover": {}}
+        st = {"seen": {}, "moves": [], "days": {}, "cover": {}, "low": {}, "pos": {}}
         if SEED.exists():
             st.update({k: v for k, v in json.loads(SEED.read_text(encoding="utf-8")).items() if k in st})
         state["tankers"] = st
@@ -97,8 +98,8 @@ def _store(state: dict) -> dict:
             for p in rec.get("pts") or []:
                 cover(st, p[3])
             if is_us_tanker({"hex": h, "t": rec.get("type")}):
-                for lat, lon, _alt, ts in sorted(rec.get("pts") or [], key=lambda p: p[3]):
-                    note(st, h, lat, lon, ts, rec.get("callsign") or "")
+                for lat, lon, alt, ts in sorted(rec.get("pts") or [], key=lambda p: p[3]):
+                    note(st, h, lat, lon, ts, rec.get("callsign") or "", alt)
     return st
 
 
@@ -118,7 +119,7 @@ def _covered(st: dict, end: float) -> int:
     return n
 
 
-def note(st: dict, hexid: str, lat: float, lon: float, ts: float, callsign: str = "") -> None:
+def note(st: dict, hexid: str, lat: float, lon: float, ts: float, callsign: str = "", alt: float | None = None) -> None:
     """One sighting: the day's list of aircraft seen, and a move if the region changed."""
     day = datetime.fromtimestamp(ts, UTC).strftime("%Y-%m-%d")
     z = zone(lat, lon)
@@ -126,6 +127,9 @@ def note(st: dict, hexid: str, lat: float, lon: float, ts: float, callsign: str 
     bucket = seen.setdefault(z or "atlantic", [])
     if hexid not in bucket:
         bucket.append(hexid)
+    st["pos"][hexid] = [round(lat, 3), round(lon, 3), int(ts)]
+    if alt is not None and alt < LOW_FT:
+        st["low"].setdefault(hexid, []).append([round(lat, 3), round(lon, 3), int(ts)])
     if not z:
         return
     last = st["seen"].get(hexid)
@@ -143,7 +147,8 @@ def observe(state: dict, aircraft: list[dict], stamp: float) -> int:
     for a in aircraft:
         if not is_us_tanker(a) or a.get("lat") is None or a.get("lon") is None or (a.get("seen_pos") or 0) > MAX_POSITION_AGE:
             continue
-        note(st, a["hex"].lower(), a["lat"], a["lon"], stamp - float(a.get("seen_pos") or 0), (a.get("flight") or "").strip())
+        note(st, a["hex"].lower(), a["lat"], a["lon"], stamp - float(a.get("seen_pos") or 0), (a.get("flight") or "").strip(),
+             0 if a.get("alt_baro") == "ground" else a.get("alt_baro") if isinstance(a.get("alt_baro"), (int, float)) else None)
         n += 1
     if len(aircraft) < FEED_MIN:
         return n  # an empty or broken reply is no reading of a quiet sky
@@ -153,9 +158,17 @@ def observe(state: dict, aircraft: list[dict], stamp: float) -> int:
     first = datetime.fromtimestamp(old, UTC).strftime("%Y-%m-%d")
     st["moves"] = [m for m in st["moves"] if m[2] >= old]
     st["days"] = {d: v for d, v in st["days"].items() if d >= first}
+    trim(st, stamp)
     st["cover"] = {d: v for d, v in st["cover"].items() if d >= first}
     st["seen"] = {h: v for h, v in st["seen"].items() if v[1] >= stamp - 30 * 86400}
     return n
+
+
+def trim(st: dict, ts: float) -> None:
+    """Low sightings and last positions are kept only as long as a move can be joined."""
+    keep = ts - (REJOIN_H + WINDOW_H) * 3600
+    st["pos"] = {h: p for h, p in st["pos"].items() if p[2] >= keep}
+    st["low"] = {h: q for h, q in ((h, [p for p in v if p[2] >= keep]) for h, v in st["low"].items()) if q}
 
 
 def _count(moves: list, kind: str, end: float) -> set[str]:
@@ -189,95 +202,110 @@ def _level(n: int, opposite: int, base: list[int]) -> str | None:
     return "normal"
 
 
-def _reported(events: list[dict], now: datetime) -> list[dict]:
-    """Events in Europe or the Middle East, in the window, whose own words report US tankers."""
-    out = []
-    for e in events:
-        t = parse_time(e.get("time"))
-        text = f"{e.get('headline') or ''} {e.get('summary') or ''}".strip()
-        if (not t or not 0 <= (now - t).total_seconds() <= REPORT_H * 3600 or e.get("lat") is None or e.get("possibly_old")
-                or not REPORT_RE.search(text) or not US_RE.search(text) or zone(e["lat"], e["lon"]) not in ("europe", "mideast")):
-            continue
-        counts = [int(w) if w.isdigit() else COUNT_WORDS[w.lower()] for w in COUNT_RE.findall(text)]
-        out.append({"id": e["id"], "time": e["time"], "status": e.get("status"), "text": e.get("headline") or e.get("summary") or "",
-                    "count": max([c for c in counts if c <= 200], default=None)})
-    return sorted(out, key=lambda r: r["time"], reverse=True)
-
-
-LEVEL_WORDS = {"massive": "Massive movement", "raised": "More than usual", "normal": "Normal traffic",
-               "reported": "Movement reported, tracked traffic normal", None: "Not enough tracking data"}
-REPORTED_BLIND = "Movement reported, too little tracking data"
-
-
-def sentence(r: dict) -> str:
-    """What the trackers showed, against usual. Nothing about why."""
-    n, usual, top = r["counts"]["east"], r["usual"]["east"], r["highest"]["east"]
-    text = (f"{n} US tanker{'' if n == 1 else 's'} (KC-135 or KC-46) {'was' if n == 1 else 'were'} tracked crossing from the Americas to Europe or the "
-            f"Middle East in the last {WINDOW_H} hours, and {r['counts']['west']} crossing back")
-    if r["baseline_windows"] >= MIN_BASELINE:
-        text += f". The usual 72-hour count is {usual}; the most in the {r['baseline_windows']} earlier periods compared was {top}"
-    if r["counts"]["gulf"]:
-        text += f". {r['counts']['gulf']} entered the Middle East"
-    if r["stale"]:
-        text += f". Tracking stopped at {r['checked']}, so the current movement is unknown"
-    elif r["hours_covered"] < COVER_MIN:
-        text += f". Only {r['hours_covered']} of the last {WINDOW_H} hours have tracking data, so these counts may be low and can't be called normal"
-    return text + "."
-
-
-def for_analyst(r: dict | None, link: str) -> list[dict]:
-    """An unusual tracked movement as one flight movement the analyst may cite, for the Middle East
-    and Europe. Reports are events of their own, cited as such."""
-    if not r or r["tracked_level"] not in ("raised", "massive"):
-        return []
-    return [{"id": "tankerwatch", "role": "tanker", "surge": True, "time": r["checked"], "places": [(30.0, 44.0), (49.4, 7.6)],
-             "text": f"US tanker watch, level {r['tracked_level']}: {sentence(r)}", "label": "US tankers · 72 hours",
-             "url": link.format(hexes=",".join(r["hexes"]))}]
-
-
-def alerts(state: dict, r: dict | None, link: str) -> list[dict]:
-    """One Telegram alert per massive movement: a new one only after 3 days below that level."""
-    st = state.get("tankers") or {}
-    if not r:
-        return []
-    now = parse_time(r["checked"]).timestamp()
-    ep = st.get("massive")
-    if r["tracked_level"] != "massive":
-        if ep and now - ep["last"] > WINDOW_H * 3600:
-            st.pop("massive")
-        return []
-    if not ep or now - ep["last"] > WINDOW_H * 3600:
-        ep = st["massive"] = {"since": int(now)}
-    ep["last"] = int(now)
-    return [{"id": f"tankers{ep['since']}", "message": "\n".join(["Tanker alert: massive movement of US aerial tankers", sentence(r),
-             "From aircraft transponders (adsb.lol): where they went, not why.", link.format(hexes=",".join(r["hexes"]))])}]
-
-
-def reading(state: dict, events: list[dict], now: datetime) -> dict | None:
+def reading(state: dict, now: datetime) -> dict | None:
+    """Counts for the last 72 hours and how unusual they are. No level unless the trackers were read
+    for enough of the window, recently."""
     st = state.get("tankers")
     if not st or not st.get("checked"):
         return None
     ts = now.timestamp()
     n = {k: len(_count(st["moves"], k, ts)) for k in MEASURES}
     base = {k: _baseline(st, k, ts) for k in MEASURES}
-    levels = {"east": _level(n["east"], n["west"], base["east"]), "gulf": _level(n["gulf"], 0, base["gulf"])}
-    hours, stale = _covered(st, ts), ts - st["checked"] > FRESH_H * 3600
-    if stale:
-        levels = {k: None for k in levels}
-    elif hours < COVER_MIN:  # a low count proves nothing; an unusual one still stands, as a minimum
-        levels = {k: v if v in ("raised", "massive") else None for k, v in levels.items()}
-    order = [None, "normal", "raised", "massive"]
-    tracked = max(levels.values(), key=order.index)
-    reports = _reported(events, now)
-    level = tracked
-    # Several separate reports while the trackers look normal: say so, as reports
-    if tracked in (None, "normal") and len(reports) >= 2:
-        level = "reported"
-    usual = {k: (sorted(b)[len(b) // 2] if b else None) for k, b in base.items()}
-    out = {"level": level, "label": REPORTED_BLIND if level == "reported" and tracked is None else LEVEL_WORDS[level], "tracked_level": tracked, "window_hours": WINDOW_H, "checked": iso(datetime.fromtimestamp(st["checked"], UTC)),
-            "counts": n, "usual": usual, "highest": {k: max(b, default=None) for k, b in base.items()},
-            "hours_covered": hours, "enough": hours >= COVER_MIN, "stale": stale,
-            "baseline_windows": len(base["east"]), "precedents": PRECEDENTS, "reports": reports[:6], "report_count": len(reports),
-            "hexes": sorted({m[1] for m in st["moves"] if m[0] in ("east", "gulf") and ts - WINDOW_H * 3600 < m[2] <= ts})}
-    out["text"] = sentence(out)
+    hours = _covered(st, ts)
+    enough = hours >= COVER_MIN and ts - st["checked"] < FRESH_H * 3600
+    levels = {"east": _level(n["east"], n["west"], base["east"]) if enough else None,
+              "gulf": _level(n["gulf"], 0, base["gulf"]) if enough else None}
+    return {"levels": levels, "counts": n, "hours_covered": hours, "baseline_windows": len(base["east"]),
+            "usual": {k: (sorted(b)[len(b) // 2] if b else None) for k, b in base.items()},
+            "highest": {k: max(b, default=None) for k, b in base.items()}}
+
+
+def _at(points: list, bases: list[dict]) -> dict | None:
+    """The base nearest the first of these low sightings that is near one."""
+    for lat, lon, _ts in points:
+        near = [(haversine_km(lat, lon, b["lat"], b["lon"]), b["name"], b) for b in bases]
+        km, _, b = min(near, default=(BASE_KM + 1, "", None))
+        if km <= BASE_KM:
+            return b
+    return None
+
+
+def _ends(st: dict, kind: str, now: float, bases: list[dict], home: list[dict]) -> dict[tuple, list[dict]]:
+    """The window's crossings by where they ended: a base where the aircraft was seen arriving, or the
+    country where tracking stopped. Aircraft still in the air, or lost over the sea, wait."""
+    from audit import _country_of
+    moved: dict[str, int] = {}
+    for k, h, ts, *_ in st["moves"]:
+        if k == kind and now - WINDOW_H * 3600 < ts <= now:
+            moved[h] = max(ts, moved.get(h, 0))
+    groups: dict[tuple, list[dict]] = {}
+    for h, ts in moved.items():
+        low = st["low"].get(h) or []
+        start = _at([p for p in reversed(low) if p[2] < ts], home + bases)
+        end = _at([p for p in low if p[2] >= ts], bases)
+        row = {"hex": h, "time": ts, "from": start}
+        if end:
+            row.update(lat=end["lat"], lon=end["lon"], country=end["country"], last=ts)
+            groups.setdefault(("landed", end["name"]), []).append(row)
+            continue
+        pos = st["pos"].get(h)
+        if not pos or now - pos[2] < DARK_MINUTES * 60 or zone(pos[0], pos[1]) not in ("europe", "mideast"):
+            continue
+        cc = _country_of(pos[0], pos[1])
+        if cc in COUNTRY:
+            row.update(lat=pos[0], lon=pos[1], country=cc, last=pos[2])
+            groups.setdefault(("dark", cc), []).append(row)
+    return groups
+
+
+def route_records(state: dict, now: datetime, bases: list[dict], home: list[dict], theaters: list[dict], item_maker) -> list[dict]:
+    """Unusual tanker movements as air movements on the map, in the shape of flights.surge_records: a
+    line per shared end, from the base most of its aircraft were seen leaving, else from the United
+    States as a whole. Each is sent again only when more aircraft join it."""
+    import flights
+    r = reading(state, now)
+    if not r:
+        return []
+    log(f"[tankers] 72 h: {r['counts']}, usual {r['usual']}, most {r['highest']}; {r['hours_covered']} hours read; level {r['levels']}")
+    st, ts, out = state["tankers"], now.timestamp(), []
+    drawn = st.setdefault("drawn", {})
+    for k in [k for k, v in drawn.items() if ts - v["last"] > WINDOW_H * 3600]:
+        del drawn[k]
+    for kind in ("east", "gulf"):
+        if r["levels"][kind] not in ("raised", "massive"):
+            continue
+        for (how, name), rows in _ends(st, kind, ts, bases, home).items():
+            key = f"{kind}|{how}|{name}"
+            before = drawn.get(key) or {"hexes": []}
+            hexes = sorted(set(before["hexes"]) | {x["hex"] for x in rows})
+            if len(hexes) < GROUP_MIN or len(hexes) <= len(before["hexes"]):
+                continue
+            names = [x["from"]["name"] for x in rows if x["from"]]
+            top = max(sorted(set(names)), key=names.count) if names else None
+            origin = next(x["from"] for x in rows if x["from"] and x["from"]["name"] == top) if top and names.count(top) * 2 >= len(rows) else None
+            if kind == "gulf" and not origin:
+                continue  # from somewhere in Europe or America: no named start, no line
+            last = max(rows, key=lambda x: x["last"])
+            first = iso(datetime.fromtimestamp(before.get("first") or min(x["time"] for x in rows), UTC))
+            place = name if how == "landed" else f"Last seen over {COUNTRY[name]}"
+            start = f"from {origin['name']}" if origin else "from the United States"
+            end = f"and were seen arriving at {name}" if how == "landed" else f"and were last seen over {COUNTRY[name]}; no landing seen"
+            text = f"{len(hexes)} US tankers (KC-135 or KC-46) crossed {start} {end}."
+            theater = flights._theater(last["lat"], last["lon"], last["country"], theaters)
+            if not theater:
+                continue
+            item = item_maker({"name": flights.SOURCE_NAME, "kind": "osint", "group": flights.SOURCE_ID, "weight": 2, "prefilter": False},
+                              "adsb", flights.SOURCE_ID, flights.MAP_LINK.format(hexes=",".join(hexes)), text,
+                              datetime.fromtimestamp(last["last"], UTC), uid=f"tankers|{key}|{first}|{len(hexes)}")
+            out.append({
+                "type": "arms_transfer", "happened": first, "summary": text, "place": place, "admin1": None,
+                "country": last["country"], "lat": last["lat"], "lon": last["lon"], "origins": [], "attacker": None,
+                "parties": [], "launched": None, "intercepted": None, "alert": False, "legal_basis": None,
+                "transfer": {"kind": "delivery", "via": [], "value_usd": None, "supplier": "US", "recipient": "US",
+                             "mode": "air", "what": "US tankers (KC-135, KC-46)", "flights": len(hexes), "money": False, "tracked": True,
+                             "from": {"place": origin["name"], "lat": origin["lat"], "lon": origin["lon"]} if origin else None,
+                             "to": {"place": place, "lat": last["lat"], "lon": last["lon"],
+                                    **({"region": True, "last_seen": True} if how == "dark" else {})}},
+                "theater": theater, "severity": 2, "claim": "report", "killed": None, "injured": None, "item": item})
+            drawn[key] = {"hexes": hexes, "last": int(last["last"]), "first": before.get("first") or min(x["time"] for x in rows)}
     return out
