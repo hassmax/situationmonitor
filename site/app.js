@@ -2378,8 +2378,16 @@
   // US refueling tankers on the move get a line only once confirmed (the owner, 2027-01-02): tracked by
   // transponder (pipeline/tankers.py, flights.py) or corroborated with both ends named (the KC-46s reported leaving Al Udeid on 2026-12-31, for nowhere
   // named, were a stub in the Gulf). Filed as a deployment, they count too.
-  const TANKER_RE = /\b(?:KC-?(?:135|46|10)|stratotankers?|(?:aerial|air) (?:refuel\w*|tankers?)|refuel(?:l?ing|l?ers?)\b|tanker (?:aircraft|planes?|jets?)|US tankers?)/i;
-  const tankerMove = (t) => t.supplier === "US" && tkind({ transfer: t }) === "delivery" && TANKER_RE.test(t.what || "");
+  // The words match merge.py (_TANKER_WHAT); ships are left out by how they travel. Cargo that names no
+  // aircraft ("aircraft", "forces") is judged by the summary.
+  const TANKER_RE = /\b(?:KC[- ]?(?:135|46|10)\w*|stratotankers?|pegasus|(?:aerial|air)[ -]refuel\w*|refuel(?:l?ing|l?ers?)|tankers?)\b/i;
+  const tankerMove = (e) => {
+    const t = e.transfer, what = t.what || "";
+    if (t.supplier !== "US" || tkind(e) !== "delivery" || !["air", "unspecified", undefined, null].includes(t.mode)) return false;
+    if (TANKER_RE.test(what)) return t.mode === "air" || !/\b(?:oil|fuel|crude|LNG|gas|ship|vessel)\b/i.test(what);
+    const generic = !/[A-Z]{1,3}[- ]?\d/.test(what) && /^$|\b(?:aircraft|planes?|jets?|forces|assets)$/i.test(what.trim());
+    return generic && t.mode === "air" && TANKER_RE.test(e.summary || "");
+  };
   const confirmedMove = (e) => !!e.transfer.tracked
     || (e.status === "corroborated" && [e.transfer.from, e.transfer.to].every((p) => p && p.place && !p.region));
   function buildSupply() {
@@ -2389,7 +2397,7 @@
     const flows = new Map(), pledges = new Map();
     for (const e of S.data.events) {
       const t = e.transfer;
-      if (e._archived || !t || !(e.type === "arms_transfer" ? !tankerMove(t) || confirmedMove(e) : e.type === "deployment" && own(t) && tankerMove(t) && confirmedMove(e)) || e._t < since || (S.asOf && e._t > until) || !inScope(e) || !S.statusOn.has(e.status)) continue;
+      if (e._archived || !t || !(e.type === "arms_transfer" ? !tankerMove(e) || confirmedMove(e) : e.type === "deployment" && own(t) && tankerMove(e) && confirmedMove(e)) || e._t < since || (S.asOf && e._t > until) || !inScope(e) || !S.statusOn.has(e.status)) continue;
       if (!matches(e) || (S.quick && !quickMatch(e, S.quick))) continue;
       const kind = tkind(e);
       if (kind === "interdiction") continue;

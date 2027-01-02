@@ -173,6 +173,23 @@ def _same_route(e: dict, cand: dict) -> bool:
     return True
 
 
+_TANKER_WHAT = re.compile(r"\b(?:KC[- ]?(?:135|46|10)\w*|stratotankers?|pegasus|(?:aerial|air)[ -]refuel\w*|refuel(?:l?ing|l?ers?)|tankers?)\b", re.IGNORECASE)
+_AIRLIFT_WHAT = re.compile(r"\bC[- ]?17\w*|\bglobemasters?\b", re.IGNORECASE)
+
+
+def _aircraft_kind(t: dict) -> str | None:
+    """tanker, airlift, or None for anything else: what a tracked group of aircraft is evidence of."""
+    what = t.get("what") or ""
+    tanker, airlift = bool(_TANKER_WHAT.search(what)), bool(_AIRLIFT_WHAT.search(what))
+    return None if tanker == airlift else "tanker" if tanker else "airlift"
+
+
+def _same_evidence(a: dict, b: dict) -> bool:
+    """Transponder data on one kind of aircraft says nothing about another on the same route: two tracked
+    C-17s must not confirm a report of five KC-46s."""
+    return not (a.get("tracked") or b.get("tracked")) or (_aircraft_kind(a) is not None and _aircraft_kind(a) == _aircraft_kind(b))
+
+
 def _find_transfer(events: list[dict], cand: dict) -> dict | None:
     """The same supplier, recipient and kind, on the same route, within TRANSFER_WINDOW of when the
     event began (never of its latest report, which let one event grow for days)."""
@@ -182,7 +199,7 @@ def _find_transfer(events: list[dict], cand: dict) -> dict | None:
         et = e.get("transfer") or {}
         if (e["type"] == "arms_transfer" and et.get("supplier") == t.get("supplier")
                 and et.get("recipient") == t.get("recipient") and et.get("kind") == t.get("kind")
-                and abs(ct - parse_time(e["time"])) <= TRANSFER_WINDOW and _same_route(e, cand)):
+                and abs(ct - parse_time(e["time"])) <= TRANSFER_WINDOW and _same_route(e, cand) and _same_evidence(et, t)):
             return e
     return None
 
@@ -867,11 +884,12 @@ def _absorb(match: dict, cand: dict) -> None:
     match["legal_basis"] = match.get("legal_basis") or cand.get("legal_basis")
     if match.get("transfer") and cand.get("transfer"):
         mt, ct_ = match["transfer"], cand["transfer"]
-        if mt.get("tracked") and ct_.get("tracked") and (ct_.get("flights") or 0) > (mt.get("flights") or 0) and cand.get("summary"):
+        same = _same_evidence(mt, ct_)  # before either is changed (stored events can also be folded here)
+        if same and mt.get("tracked") and ct_.get("tracked") and (ct_.get("flights") or 0) > (mt.get("flights") or 0) and cand.get("summary"):
             match["summary"] = mt["text"] = cand["summary"]  # more aircraft joined the tracked group: the words give the new count
         mt["flights"] = _max_or_none(mt.get("flights"), ct_.get("flights"))
         mt["what"] = mt.get("what") or ct_.get("what")
-        if ct_.get("tracked"):
+        if ct_.get("tracked") and same:
             mt["tracked"] = True  # seen on transponders (flights.py, tankers.py)
         mt["value_usd"] = _max_or_none(mt.get("value_usd"), ct_.get("value_usd"))
         mt["from"] = mt.get("from") or ct_.get("from")

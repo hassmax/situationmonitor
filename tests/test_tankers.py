@@ -1,4 +1,5 @@
 """US tanker lines: crossings counted wherever they land, drawn only when unusual and confirmed."""
+import copy
 from datetime import datetime, timedelta, timezone
 
 import config
@@ -177,6 +178,50 @@ def test_an_unusual_movement_draws_a_line_per_shared_end_and_grows_without_repea
     (grown,) = routes(s)
     assert grown["transfer"]["from"]["place"] == "McConnell Air Force Base" and grown["transfer"]["flights"] == 16
     assert "crossed from the United States, 6 of them seen leaving McConnell Air Force Base, and" in grown["summary"]
+
+
+def _merged(*recs):
+    class NoLookup:
+        def locate(self, *a, **k):
+            return None
+    events = []
+    for r in recs:
+        cand = geo.place_record(copy.deepcopy(r), NoLookup(), CFG.theaters)
+        cand["item"] = r["item"]
+        events = merge.merge(events, [cand])
+    return events
+
+
+def test_tracked_aircraft_confirm_only_their_own_kind():
+    s = state(normal=0)
+    for i in range(1, 6):
+        fly(s, i, (20, *MCCONNELL, 3000), (10, *RAMSTEIN, 2000))
+    (tracked,) = routes(s)
+
+    def other(what, tracked_, n):
+        item = {**tracked["item"], "url": f"https://example.org/{what}{tracked_}"}
+        return {**tracked, "summary": f"{n} {what}.", "item": item, "transfer": {**tracked["transfer"], "what": what, "flights": n, "tracked": tracked_}}
+    report, c17 = other("5 KC-46 tankers", False, 5), other("C-17 transports", True, 2)
+    for pair in ((report, c17), (c17, report)):
+        events = _merged(*pair)
+        assert len(events) == 2 and not next(e for e in events if "KC-46" in e["transfer"]["what"])["transfer"]["tracked"]
+    assert len(_merged(report, other("military aircraft", True, 2))) == 2     # unknown kind: no evidence
+    (same,) = _merged(report, tracked)
+    assert same["transfer"]["tracked"]                                        # tankers seen do confirm tankers
+    events = _merged(report)
+    merge._absorb(events[0], {**events[0], **{"transfer": c17["transfer"], "origins": []}})   # folded some other way
+    assert not events[0]["transfer"]["tracked"]
+
+
+def test_only_aircraft_at_the_end_now_are_counted():
+    s = state(normal=0)
+    for i in range(1, 8):
+        fly(s, i, (20, 40.0, -80.0, 33000), (12, 42.6, 24.0, 33000) if i < 3 else (12, 46.5, 2.5, 33000))
+    assert {r["place"]: r["transfer"]["flights"] for r in routes(s)} == {"Last seen over Bulgaria": 2, "Last seen over France": 5}
+    fly(s, 1, (6, 44.5, 26.0, 33000))    # both moved on, and one new aircraft was lost there
+    fly(s, 2, (6, 44.5, 26.0, 33000))
+    fly(s, 8, (20, 40.0, -80.0, 33000), (5, 42.6, 24.0, 33000))
+    assert routes(s) == []               # one aircraft there now, not three; the two aren't drawn twice
 
 
 def test_one_aircraft_seen_leaving_a_base_does_not_name_the_start_for_the_group():

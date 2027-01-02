@@ -16,6 +16,11 @@ assert.strictEqual(build([ev("deployment", "unconfirmed", "KC-135 tankers")]).le
 assert.strictEqual(build([ev("arms_transfer", "unconfirmed", "KC-135 tankers")]).length, 0, "one source alone draws no tanker line");
 assert.strictEqual(build([ev("arms_transfer", "claimed", "aerial refuelers", { recipient: "IL" })]).length, 0);
 assert.strictEqual(build([ev("arms_transfer", "unconfirmed", "US tankers (KC-135, KC-46)", { tracked: true })]).length, 1, "tracked by transponder");
+for (const what of ["KC 46", "tankers", "6 US tankers", "KC46A aircraft", "refuelling aircraft", "Pegasus aircraft"])
+  assert.strictEqual(build([ev("arms_transfer", "unconfirmed", what)]).length, 0, `${what}: single source`);
+assert.strictEqual(build([{ ...ev("arms_transfer", "unconfirmed", "military aircraft"), summary: "US KC-135 tankers left Qatar." }]).length, 0, "cargo names no aircraft");
+assert.strictEqual(build([{ ...ev("arms_transfer", "unconfirmed", "F-35C fighters"), summary: "F-35Cs left with a KC-46A tanker." }]).length, 1, "fighters keep their line");
+assert.strictEqual(build([ev("arms_transfer", "unconfirmed", "crude oil tankers", { mode: "sea" })]).length, 1, "ships are not aircraft");
 assert.strictEqual(build([ev("arms_transfer", "unconfirmed", "C-17 transports")]).length, 1, "other movements as before");
 assert.strictEqual(build([ev("deployment", "corroborated", "two battalions")]).length, 0, "other deployments as before");
 assert.strictEqual(build([ev("arms_transfer", "unconfirmed", "crude from an oil tanker", { supplier: "IR" })]).length, 1);

@@ -277,20 +277,24 @@ def route_records(state: dict, now: datetime, bases: list[dict], home: list[dict
         for (how, name), rows in _ends(st, kind, ts, bases, home).items():
             key = f"{kind}|{how}|{name}"
             before = drawn.get(key) or {"hexes": []}
-            hexes = sorted(set(before["hexes"]) | {x["hex"] for x in rows})
-            if len(hexes) < GROUP_MIN or len(hexes) <= len(before["hexes"]):
+            if how == "dark":  # an aircraft already drawn to another end isn't counted again where it was lost
+                elsewhere = {h for k, v in drawn.items() if k != key and k.startswith(f"{kind}|") for h in v["hexes"]}
+                rows = [x for x in rows if x["hex"] not in elsewhere]
+            # only aircraft at this end now; the ones sent before only tell whether there is news
+            hexes = sorted({x["hex"] for x in rows})
+            if len(hexes) < GROUP_MIN or len(hexes) <= before.get("count", 0):
                 continue
             names = [x["from"]["name"] for x in rows if x["from"]]
             top = max(sorted(set(names)), key=names.count) if names else None
             origin = next(x["from"] for x in rows if x["from"] and x["from"]["name"] == top) if top and names.count(top) >= 2 and names.count(top) * 2 > len(rows) else None
-            if "from" in before:
+            if "from" in before and (not before["from"] or names.count(before["from"]["name"]) >= 2):
                 origin = before["from"]  # a line keeps its start: a new one would be a second line for the same aircraft
             if kind == "gulf" and not origin:
                 continue  # from somewhere in Europe or America: no named start, no line
             last = max(rows, key=lambda x: x["last"])
             first = iso(datetime.fromtimestamp(before.get("first") or min(x["time"] for x in rows), UTC))
             place = name if how == "landed" else f"Last seen over {COUNTRY[name]}"
-            left = sorted(set(before.get("left") or []) | {x["hex"] for x in rows if origin and x["from"] and x["from"]["name"] == origin["name"]})
+            left = sorted({x["hex"] for x in rows if origin and x["from"] and x["from"]["name"] == origin["name"]})
             start = "from the United States" if kind == "east" else "into the Middle East"
             if origin:  # only as many as were seen leaving it
                 start = (f"from {origin['name']}" if len(left) == len(hexes) else f"{start}, {len(left)} of them seen leaving {origin['name']},")
@@ -312,5 +316,5 @@ def route_records(state: dict, now: datetime, bases: list[dict], home: list[dict
                              "to": {"place": place, "lat": last["lat"], "lon": last["lon"],
                                     **({"region": True, "last_seen": True} if how == "dark" else {})}},
                 "theater": theater, "severity": 2, "claim": "report", "killed": None, "injured": None, "item": item})
-            drawn[key] = {"hexes": hexes, "last": int(last["last"]), "from": origin, "left": left, "first": before.get("first") or min(x["time"] for x in rows)}
+            drawn[key] = {"hexes": sorted(set(before["hexes"]) | set(hexes)), "count": len(hexes), "last": int(last["last"]), "from": origin, "first": before.get("first") or min(x["time"] for x in rows)}
     return out
