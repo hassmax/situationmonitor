@@ -283,12 +283,17 @@ def route_records(state: dict, now: datetime, bases: list[dict], home: list[dict
             names = [x["from"]["name"] for x in rows if x["from"]]
             top = max(sorted(set(names)), key=names.count) if names else None
             origin = next(x["from"] for x in rows if x["from"] and x["from"]["name"] == top) if top and names.count(top) * 2 >= len(rows) else None
+            if "from" in before:
+                origin = before["from"]  # a line keeps its start: a new one would be a second line for the same aircraft
             if kind == "gulf" and not origin:
                 continue  # from somewhere in Europe or America: no named start, no line
             last = max(rows, key=lambda x: x["last"])
             first = iso(datetime.fromtimestamp(before.get("first") or min(x["time"] for x in rows), UTC))
             place = name if how == "landed" else f"Last seen over {COUNTRY[name]}"
-            start = f"from {origin['name']}" if origin else "from the United States"
+            left = sorted(set(before.get("left") or []) | {x["hex"] for x in rows if origin and x["from"] and x["from"]["name"] == origin["name"]})
+            start = "from the United States" if kind == "east" else "into the Middle East"
+            if origin:  # only as many as were seen leaving it
+                start = (f"from {origin['name']}" if len(left) == len(hexes) else f"{start}, {len(left)} of them seen leaving {origin['name']},")
             end = f"and were seen arriving at {name}" if how == "landed" else f"and were last seen over {COUNTRY[name]}; no landing seen"
             text = f"{len(hexes)} US tankers (KC-135 or KC-46) crossed {start} {end}."
             theater = flights._theater(last["lat"], last["lon"], last["country"], theaters)
@@ -307,5 +312,5 @@ def route_records(state: dict, now: datetime, bases: list[dict], home: list[dict
                              "to": {"place": place, "lat": last["lat"], "lon": last["lon"],
                                     **({"region": True, "last_seen": True} if how == "dark" else {})}},
                 "theater": theater, "severity": 2, "claim": "report", "killed": None, "injured": None, "item": item})
-            drawn[key] = {"hexes": hexes, "last": int(last["last"]), "first": before.get("first") or min(x["time"] for x in rows)}
+            drawn[key] = {"hexes": hexes, "last": int(last["last"]), "from": origin, "left": left, "first": before.get("first") or min(x["time"] for x in rows)}
     return out

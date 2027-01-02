@@ -170,7 +170,13 @@ def test_an_unusual_movement_draws_a_line_per_shared_end_and_grows_without_repea
         cand["item"] = r["item"]
         events = merge.merge(events, [cand])
     assert len(events) == 1 and events[0]["transfer"]["flights"] == 6 and events[0]["transfer"]["tracked"]
+    merge.apply_status(events, [])
     assert events[0]["summary"].startswith("6 US tankers")
+    for i in range(20, 30):   # most of the group now has no known start: still the same line
+        fly(s, i, (20, 40.0, -80.0, 33000), (4, *RAMSTEIN, 2000))
+    (grown,) = routes(s)
+    assert grown["transfer"]["from"]["place"] == "McConnell Air Force Base" and grown["transfer"]["flights"] == 16
+    assert "crossed from the United States, 6 of them seen leaving McConnell Air Force Base, and" in grown["summary"]
 
 
 def test_a_flight_keeps_one_log_entry_as_its_oldest_positions_age_out():

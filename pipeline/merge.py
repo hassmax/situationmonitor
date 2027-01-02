@@ -868,7 +868,7 @@ def _absorb(match: dict, cand: dict) -> None:
     if match.get("transfer") and cand.get("transfer"):
         mt, ct_ = match["transfer"], cand["transfer"]
         if mt.get("tracked") and ct_.get("tracked") and (ct_.get("flights") or 0) > (mt.get("flights") or 0) and cand.get("summary"):
-            match["summary"] = cand["summary"]  # more aircraft joined the tracked group: the words give the new count
+            match["summary"] = mt["text"] = cand["summary"]  # more aircraft joined the tracked group: the words give the new count
         mt["flights"] = _max_or_none(mt.get("flights"), ct_.get("flights"))
         mt["what"] = mt.get("what") or ct_.get("what")
         if ct_.get("tracked"):
@@ -1038,7 +1038,8 @@ def apply_status(events: list[dict], cells: list[dict]) -> None:
         if not e.get("wave") and not e.get("alert"):
             # a combined headline written when duplicates were folded (dedupe.py) leads until a new
             # report arrives; then the best single report leads again
-            e["summary"] = e.get("headline") or _headline(e)["summary"]
+            # a tracked group's words give its latest count (_absorb), not its first report's
+            e["summary"] = (e.get("transfer") or {}).get("text") or e.get("headline") or _headline(e)["summary"]
 
 
 WEAK_GROUPS = {"google-news", "bluesky-search"}
