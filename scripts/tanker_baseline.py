@@ -120,13 +120,15 @@ def main():
                 p.write_text(json.dumps(r))
             else:
                 print(d, "not available")
-    st = {"seen": {}, "moves": [], "days": {}}
+    st = {"seen": {}, "moves": [], "days": {}, "cover": {}}
     for d in days:
         p = cache / f"{d}.json"
         if not p.exists():
             continue
         st["days"].setdefault(d.replace(".", "-"), {})
         for s in sorted(json.loads(p.read_text())["snaps"], key=lambda s: s["slot"]):
+            if s["all"]:
+                tankers.cover(st, s["t"])
             for h, v in s["ac"].items():
                 tankers.note(st, h, v[0], v[1], s["t"])
     st["credit"] = "adsb.lol contributors, daily archive, ODbL 1.0 (https://opendatacommons.org/licenses/odbl/1-0/)"

@@ -41,6 +41,9 @@ MEASURES = {
 }
 # A level needs a real number of aircraft as well as an unusual one: 3 against a usual 1 is noise.
 RAISED_MIN, MASSIVE_MIN, MASSIVE_TIMES = 5, 12, 2.0
+# Crossings can only be called normal if the trackers were being read: at least COVER_MIN of a window's
+# 72 hours must have a feed reading (GitHub drops some runs), and the last one must be recent.
+COVER_MIN, FRESH_H, FEED_MIN = 58, 3, 10
 REPORT_H = 72
 # The same 72-hour count, from the same archive, at its highest before the US struck Iran (22 June 2025
 # and 28 February 2026). Shown for scale; two cases are no forecast.
@@ -85,16 +88,34 @@ def kinds(a: str, b: str) -> list[str]:
 def _store(state: dict) -> dict:
     st = state.get("tankers")
     if not st:
-        st = {"seen": {}, "moves": [], "days": {}}
+        st = {"seen": {}, "moves": [], "days": {}, "cover": {}}
         if SEED.exists():
             st.update({k: v for k, v in json.loads(SEED.read_text(encoding="utf-8")).items() if k in st})
         state["tankers"] = st
         # the flight agent's own stored tracks (TRACK_HOURS) join on at the end
         for h, rec in ((state.get("flights") or {}).get("aircraft") or {}).items():
+            for p in rec.get("pts") or []:
+                cover(st, p[3])
             if is_us_tanker({"hex": h, "t": rec.get("type")}):
                 for lat, lon, _alt, ts in sorted(rec.get("pts") or [], key=lambda p: p[3]):
                     note(st, h, lat, lon, ts, rec.get("callsign") or "")
     return st
+
+
+def cover(st: dict, ts: float) -> None:
+    """Mark the hour as read from the feed, whether or not a tanker was in it (one bit per hour)."""
+    t = datetime.fromtimestamp(ts, UTC)
+    day, marks = t.strftime("%Y-%m-%d"), st.setdefault("cover", {})
+    marks[day] = marks.get(day, 0) | 1 << t.hour
+
+
+def _covered(st: dict, end: float) -> int:
+    """How many of the WINDOW_H hours ending at `end` have a feed reading."""
+    marks, last, n = st.get("cover") or {}, int((end - 1) // 3600), 0
+    for h in range(last - WINDOW_H + 1, last + 1):
+        t = datetime.fromtimestamp(h * 3600, UTC)
+        n += marks.get(t.strftime("%Y-%m-%d"), 0) >> t.hour & 1
+    return n
 
 
 def note(st: dict, hexid: str, lat: float, lon: float, ts: float, callsign: str = "") -> None:
@@ -124,11 +145,15 @@ def observe(state: dict, aircraft: list[dict], stamp: float) -> int:
             continue
         note(st, a["hex"].lower(), a["lat"], a["lon"], stamp - float(a.get("seen_pos") or 0), (a.get("flight") or "").strip())
         n += 1
+    if len(aircraft) < FEED_MIN:
+        return n  # an empty or broken reply is no reading of a quiet sky
+    cover(st, stamp)
     st["checked"] = int(stamp)
     old = stamp - (BASELINE_DAYS + 8) * 86400
     first = datetime.fromtimestamp(old, UTC).strftime("%Y-%m-%d")
     st["moves"] = [m for m in st["moves"] if m[2] >= old]
     st["days"] = {d: v for d, v in st["days"].items() if d >= first}
+    st["cover"] = {d: v for d, v in st["cover"].items() if d >= first}
     st["seen"] = {h: v for h, v in st["seen"].items() if v[1] >= stamp - 30 * 86400}
     return n
 
@@ -139,12 +164,12 @@ def _count(moves: list, kind: str, end: float) -> set[str]:
 
 def _baseline(st: dict, kind: str, now: float) -> list[int]:
     """The same count for the 72 hours ending at each earlier midnight, none overlapping the current window.
-    Only windows whose three days all have data count: a gap would read as a quiet spell."""
+    Only windows with enough hours read count: a gap would read as a quiet spell."""
     today = datetime.fromtimestamp(now, UTC).replace(hour=0, minute=0, second=0, microsecond=0)
     out = []
     for back in range(3, BASELINE_DAYS + 1):
         end = today - timedelta(days=back)
-        if all((end - timedelta(days=i)).strftime("%Y-%m-%d") in st["days"] for i in (1, 2, 3)):
+        if _covered(st, end.timestamp()) >= COVER_MIN:
             out.append(len(_count(st["moves"], kind, end.timestamp())))
     return out
 
@@ -180,7 +205,8 @@ def _reported(events: list[dict], now: datetime) -> list[dict]:
 
 
 LEVEL_WORDS = {"massive": "Massive movement", "raised": "More than usual", "normal": "Normal traffic",
-               "reported": "Movement reported, tracked traffic normal", None: "No comparison yet"}
+               "reported": "Movement reported, tracked traffic normal", None: "Not enough tracking data"}
+REPORTED_BLIND = "Movement reported, too little tracking data"
 
 
 def sentence(r: dict) -> str:
@@ -192,8 +218,10 @@ def sentence(r: dict) -> str:
         text += f". The usual 72-hour count is {usual}; the most in the {r['baseline_windows']} earlier periods compared was {top}"
     if r["counts"]["gulf"]:
         text += f". {r['counts']['gulf']} entered the Middle East"
-    if r["days_missing"]:
-        text += f". {r['days_missing']} of the last 3 days {'has' if r['days_missing'] == 1 else 'have'} no tracking data, so these counts may be low"
+    if r["stale"]:
+        text += f". Tracking stopped at {r['checked']}, so the current movement is unknown"
+    elif r["hours_covered"] < COVER_MIN:
+        text += f". Only {r['hours_covered']} of the last {WINDOW_H} hours have tracking data, so these counts may be low and can't be called normal"
     return text + "."
 
 
@@ -233,6 +261,11 @@ def reading(state: dict, events: list[dict], now: datetime) -> dict | None:
     n = {k: len(_count(st["moves"], k, ts)) for k in MEASURES}
     base = {k: _baseline(st, k, ts) for k in MEASURES}
     levels = {"east": _level(n["east"], n["west"], base["east"]), "gulf": _level(n["gulf"], 0, base["gulf"])}
+    hours, stale = _covered(st, ts), ts - st["checked"] > FRESH_H * 3600
+    if stale:
+        levels = {k: None for k in levels}
+    elif hours < COVER_MIN:  # a low count proves nothing; an unusual one still stands, as a minimum
+        levels = {k: v if v in ("raised", "massive") else None for k, v in levels.items()}
     order = [None, "normal", "raised", "massive"]
     tracked = max(levels.values(), key=order.index)
     reports = _reported(events, now)
@@ -241,9 +274,9 @@ def reading(state: dict, events: list[dict], now: datetime) -> dict | None:
     if tracked in (None, "normal") and len(reports) >= 2:
         level = "reported"
     usual = {k: (sorted(b)[len(b) // 2] if b else None) for k, b in base.items()}
-    out = {"level": level, "label": LEVEL_WORDS[level], "tracked_level": tracked, "window_hours": WINDOW_H, "checked": iso(datetime.fromtimestamp(st["checked"], UTC)),
+    out = {"level": level, "label": REPORTED_BLIND if level == "reported" and tracked is None else LEVEL_WORDS[level], "tracked_level": tracked, "window_hours": WINDOW_H, "checked": iso(datetime.fromtimestamp(st["checked"], UTC)),
             "counts": n, "usual": usual, "highest": {k: max(b, default=None) for k, b in base.items()},
-            "days_missing": sum((now - timedelta(days=i)).strftime("%Y-%m-%d") not in st["days"] for i in range(3)),
+            "hours_covered": hours, "enough": hours >= COVER_MIN, "stale": stale,
             "baseline_windows": len(base["east"]), "precedents": PRECEDENTS, "reports": reports[:6], "report_count": len(reports),
             "hexes": sorted({m[1] for m in st["moves"] if m[0] in ("east", "gulf") and ts - WINDOW_H * 3600 < m[2] <= ts})}
     out["text"] = sentence(out)

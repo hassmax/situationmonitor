@@ -298,17 +298,20 @@ def _log_flight(flog: dict, hexid: str, rec: dict, pts: list, nxt: list | None, 
     """One flight's entry. A flight lost from view (receivers don't cover deserts and open sea) and
     then seen low at a base within REJOIN_HOURS landed there, unseen."""
     dep, arr = (_took_off(pts, bases), _landed(pts, bases)) if len(pts) >= 2 else (None, None)
-    rejoined = False
+    rejoined, own = False, (pts[0][3], pts[-1][3])  # its own positions only: a landing seen later borrows the next flight's first
     if not arr and nxt and nxt[0][3] - pts[-1][3] <= REJOIN_HOURS * 3600 and _low(nxt[0]):
         b = _nearest_base(nxt[0][0], nxt[0][1], bases)
         if b and haversine_km(pts[-1][0], pts[-1][1], b["lat"], b["lon"]) > BASE_KM:
             arr, pts, rejoined = b, pts + [nxt[0]], True
     if len(pts) < 2 or (not dep and not arr):
         return
-    key = _entry_key(flog, hexid, pts)
+    key = _entry_key(flog, hexid, *own)
+    known = (flog.get(key) or {}).get("span")
+    aged = bool(known) and own[0] > known[0]  # its oldest positions are gone: the start stays as first logged
     entry = flog.setdefault(key, {"id": "f" + short_hash(hexid, pts[0][3])[:9], "hex": hexid})
     entry.update({k: rec.get(k) for k in ("role", "label", "op", "callsign", "reg", "type")})
-    if dep:
+    entry["span"] = [min(own[0], known[0]), max(own[1], known[1])] if known else list(own)
+    if dep and not aged:
         b, km = dep
         entry["from"] = {"base": b["name"], "country": b["country_name"], "lat": b["lat"], "lon": b["lon"],
                          "time": iso(datetime.fromtimestamp(pts[0][3], UTC)), "first_seen_km": round(km)}
@@ -317,18 +320,26 @@ def _log_flight(flog: dict, hexid: str, rec: dict, pts: list, nxt: list | None, 
                        "time": iso(datetime.fromtimestamp(pts[-1][3], UTC)), "next_seen": rejoined}
     last = pts[-1]
     entry["last"] = {"lat": last[0], "lon": last[1], "alt": last[2], "time": iso(datetime.fromtimestamp(last[3], UTC))}
-    entry["first"] = {"lat": pts[0][0], "lon": pts[0][1], "time": iso(datetime.fromtimestamp(pts[0][3], UTC))}
+    if not aged or "first" not in entry:
+        entry["first"] = {"lat": pts[0][0], "lon": pts[0][1], "time": iso(datetime.fromtimestamp(pts[0][3], UTC))}
     entry["updated"] = iso(now)
 
 
-def _entry_key(flog: dict, hexid: str, pts: list) -> str:
+def _entry_key(flog: dict, hexid: str, start: int, end: int) -> str:
     """This flight's entry if it has one. Until 2027-01 a flight got a new entry each time its oldest
-    position aged out of the track: one A330 had 15 on 2026-12-30."""
-    start, end = (iso(datetime.fromtimestamp(t, UTC)) for t in (pts[0][3], pts[-1][3]))
+    position aged out of the track: one A330 had 15 on 2026-12-30. Compared on the flight's own positions (`span`), which two flights never share."""
+    a, b = (iso(datetime.fromtimestamp(t, UTC)) for t in (start, end))
     for k, e in flog.items():
-        if e.get("hex") == hexid and (e.get("first") or {}).get("time", "~") <= end and (e.get("last") or {}).get("time", "") >= start:
+        if e.get("hex") != hexid:
+            continue
+        span = e.get("span")
+        if span:
+            same = span[0] <= end and span[1] >= start
+        else:  # logged before spans were kept: its last position may be the next flight's first
+            same = (e.get("first") or {}).get("time", "~") <= b and (e.get("last") or {}).get("time", "") > a
+        if same:
             return k
-    return f"{hexid}|{pts[0][3]}"
+    return f"{hexid}|{start}"
 
 
 def _hhmm(value: str) -> str:

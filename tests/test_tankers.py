@@ -16,7 +16,9 @@ def hexid(i):
 
 def state(normal=1, days=40):
     """Weeks with `normal` crossings a day, by a different aircraft each time."""
-    st = {"seen": {}, "moves": [], "days": {}}
+    st = {"seen": {}, "moves": [], "days": {}, "cover": {}}
+    for h in range(days * 24 + 1):
+        tankers.cover(st, NOW.timestamp() - h * 3600)
     for d in range(days, 0, -1):
         t = (NOW - timedelta(days=d)).timestamp()
         tankers.note(st, hexid(0), *KANSAS, t)
@@ -65,13 +67,36 @@ def test_as_many_going_home_is_rotation_not_a_massive_movement():
 def test_no_level_without_enough_history_and_gaps_are_not_quiet_days():
     assert tankers.reading(state(days=6), [], NOW)["level"] is None
     s = state()
-    for d in list(s["tankers"]["days"])[-20:-5]:
-        del s["tankers"]["days"][d]
+    for d in sorted(s["tankers"]["cover"])[-20:-5]:
+        del s["tankers"]["cover"][d]
     assert tankers.reading(s, [], NOW)["baseline_windows"] < tankers.reading(state(), [], NOW)["baseline_windows"]
-    for i in range(3):
-        s["tankers"]["days"].pop((NOW - timedelta(days=i)).strftime("%Y-%m-%d"), None)
+
+
+def test_normal_needs_a_fresh_feed_and_the_whole_window():
+    s = state()
+    later = NOW + timedelta(days=4)
+    r = tankers.reading(s, [], later)
+    assert r["level"] is None and r["stale"] and "unknown" in r["text"]      # a feed four days old
+    gap = lambda s, hours: [s["tankers"]["cover"].__setitem__(d, s["tankers"]["cover"][d] & ~(1 << h)) for d, h in  # noqa: E731
+                            ((lambda t: (t.strftime("%Y-%m-%d"), t.hour))(NOW - timedelta(hours=x)) for x in hours)]
+    gap(s, range(61, 73))  # the first 12 hours of the window
+    assert tankers.reading(s, [], NOW)["hours_covered"] == 60
+    gap(s, range(50, 61))
     r = tankers.reading(s, [], NOW)
-    assert r["days_missing"] == 3 and "may be low" in r["text"]
+    assert r["level"] is None and r["label"] == "Not enough tracking data" and "can't be called normal" in r["text"]
+    reports = [event("a", "US KC-135 tankers land in Israel."), event("b", "US KC-46 tankers leave Qatar.")]
+    assert tankers.reading(s, reports, NOW)["label"] == "Movement reported, too little tracking data"
+    cross(s, 15)           # an unusual count stands even so, as a minimum
+    assert tankers.reading(s, [], NOW)["level"] == "massive"
+
+
+def test_days_with_one_sighting_are_no_baseline_and_an_empty_reply_is_no_reading():
+    s = state()
+    s["tankers"]["cover"] = {d: 1 for d in s["tankers"]["cover"]}
+    assert tankers.reading(s, [], NOW)["baseline_windows"] == 0
+    s = {"tankers": {"seen": {}, "moves": [], "days": {}, "cover": {}}}
+    tankers.observe(s, [], NOW.timestamp())
+    assert not s["tankers"]["cover"] and tankers.reading(s, [], NOW) is None
 
 
 def test_a_crossing_lost_over_the_ocean_counts_once_and_the_atlantic_alone_is_no_arrival():
@@ -88,7 +113,7 @@ def test_a_crossing_lost_over_the_ocean_counts_once_and_the_atlantic_alone_is_no
 
 
 def test_only_us_tankers_are_read_and_over_the_united_states_too():
-    s = {"tankers": {"seen": {}, "moves": [], "days": {}}}
+    s = {"tankers": {"seen": {}, "moves": [], "days": {}, "cover": {}}}
     rows = [{"hex": "AE0361", "t": "K35R", "lat": 37.6, "lon": -97.3}, {"hex": "ae5f93", "t": "B762", "lat": 50, "lon": 6},
             {"hex": "738a01", "t": "B762", "lat": 32, "lon": 34.8},   # Israel's own 767 tanker
             {"hex": "ae07e7", "t": "C17", "lat": 50, "lon": 6}, {"hex": "ae0001", "t": "K35R", "lat": None, "lon": None}]
@@ -145,3 +170,19 @@ def test_a_flight_keeps_one_log_entry_as_its_oldest_positions_age_out():
         st["aircraft"]["43c6fa"]["pts"] = pts[cut:]
         flights.movements(st, NOW + timedelta(hours=6), base)
     assert len(st["log"]) == 1
+
+
+def test_two_flights_joined_by_an_unseen_landing_stay_two_as_they_age():
+    a = {"name": "RAF Akrotiri", "country_name": "Cyprus", "lat": 34.59, "lon": 32.988}
+    b = {"name": "Al Udeid Air Base", "country_name": "Qatar", "lat": 25.117, "lon": 51.315}
+    t0 = int(NOW.timestamp())
+    first = [[34.6, 33.0, 2000, t0], [33.5, 36.0, 30000, t0 + 1800], [31.0, 41.0, 35000, t0 + 3600]]        # lost over the desert
+    second = [[25.12, 51.3, 1500, t0 + 4 * 3600], [26.5, 50.0, 25000, t0 + 4 * 3600 + 1800], [29.0, 46.0, 33000, t0 + 4 * 3600 + 3600]]
+    pts, st = first + second, {"aircraft": {"ae0361": {"role": "tanker", "label": "KC-135 tanker"}}, "log": {}}
+    for cut in (0, 0, 1, 2, 3, 4):
+        st["aircraft"]["ae0361"]["pts"] = pts[cut:]
+        flights.movements(st, NOW + timedelta(hours=6), [a, b])
+        ends = {((e.get("from") or {}).get("base"), (e.get("to") or {}).get("base")) for e in st["log"].values()}
+        assert len(st["log"]) == 2 and ends == {("RAF Akrotiri", "Al Udeid Air Base"), ("Al Udeid Air Base", None)}
+    starts = {e["from"]["base"]: e["from"]["time"] for e in st["log"].values()}
+    assert len(st["log"]) == 2 and starts["RAF Akrotiri"] == "2027-01-02T12:00:00Z" and starts["Al Udeid Air Base"] == "2027-01-02T16:00:00Z"

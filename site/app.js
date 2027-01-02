@@ -3344,11 +3344,11 @@
     const reports = (t.reports || []).filter((r) => byId.has(r.id)).slice(0, 3);
     const old = Date.now() - Date.parse(t.checked) > 3 * HOUR;
     return `<h4>US aerial tankers <span class="note">last 3 days</span></h4>
-      <p class="tk-level tk-${esc(t.level || "none")}">${esc(t.label)}</p>
+      <p class="tk-level tk-${esc(old ? "none" : t.level || "none")}">${esc(old ? "Tracking out of date" : t.label)}</p>
       <table class="tk-table"><thead><tr><th scope="col">Tracked aircraft</th><th scope="col">Now</th><th scope="col">Usual</th><th scope="col">Most</th></tr></thead>
         <tbody>${row("east", "Americas to Europe or Middle East")}${row("west", "Back to the Americas")}${row("gulf", "Into the Middle East")}</tbody></table>
       ${(t.precedents || []).length ? `<p class="brief-note">For scale, crossings to Europe or the Middle East peaked at ${t.precedents.map((p) => `${esc(String(p.east))} in the 3 days to ${esc(new Date(p.date + "T00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }))}`).join(" and ")}, before the US strikes on Iran.</p>` : ""}
-      ${t.days_missing ? `<p class="brief-note">Tracking data is missing for ${esc(String(t.days_missing))} of the last 3 days, so these counts may be low.</p>` : ""}
+      ${!old && t.enough === false ? `<p class="brief-note">Only ${esc(String(t.hours_covered))} of the last 72 hours have tracking data, so these counts may be low.</p>` : ""}
       ${old ? `<p class="brief-note">Tracking last updated ${esc(ago(Date.parse(t.checked)))}.</p>` : ""}
       ${reports.length ? `<p class="brief-note">Also reported, counted separately:</p><ol class="brief-highlights">${reports.map((r) => devRow(byId.get(r.id))).join("")}</ol>` : ""}
       <p class="brief-note">Tankers can fly with trackers off, so real numbers may be higher. This shows where they went, not why. Usual and most: the past ${esc(String(t.baseline_windows || 0))} three-day periods. <a href="https://opendatacommons.org/licenses/odbl/1-0/" target="_blank" rel="noopener noreferrer">Flight data: adsb.lol contributors</a>.</p>`;
